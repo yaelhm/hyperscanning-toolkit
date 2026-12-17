@@ -109,7 +109,7 @@ output_dir: outputs
 |---|---|---|---|---|
 | `pearson` (default) | Pearson's r | yes | p < `p_threshold` and r > `r_threshold` | none |
 | `pearson` + `autocorrelation_correction: effective_df` | Pearson's r | yes, from an effective sample size (Bartlett; Pyper & Peterman), column `n_eff` | as above | none |
-| `wtc` | wavelet transform coherence (Morlet, Grinsted et al. 2004), mean over `frequency_band` and over time inside the cone of influence; 0..1 | no | value > `r_threshold` | `sampling_rate`, `frequency_band` |
+| `wtc` | wavelet transform coherence (Morlet ω0 = 6; Torrence & Compo 1998, Grinsted et al. 2004), mean over `frequency_band` and over time inside the cone of influence; 0..1 | no | value > `r_threshold` | `sampling_rate`, `frequency_band` |
 | `ccorr` | circular correlation of instantaneous (Hilbert) phase, as in HyPyP; per `window_seconds` window and averaged; 0..1 with `ccorr_absolute: true` | no | value > `r_threshold` | `sampling_rate` if a band or windows are set |
 
 Notes:
@@ -125,6 +125,38 @@ Notes:
   (e.g. 4 s around stimulus onset), cut the epochs into the input tables first.
 - `wtc` and `ccorr` treat a channel with any missing value as unusable (value NaN), as
   Pearson does.
+- Segments that join separate pieces of recording end to end: WTC and CCorr windows can span
+  the joins. Prefer one table per continuous piece where the design allows it.
+
+### Setting a threshold for WTC and CCorr from pseudo-dyads
+
+Run the toolkit twice with the same settings and `r_threshold: 0.0`: once on the real dyads and
+once on pseudo-dyads (participant A of one dyad with participant B of another). Then keep an
+edge of a real dyad when its value exceeds, for example, the 95th percentile of the same edge
+over the pseudo-dyads, read from each graph's `all_tested_edges.csv` (column `raw_r`). The
+Chen et al. (2025) validation on the `validation/chen2025` branch does this in
+`examples/chen2025/analysis/v2_methods_tests.py`.
+
+### Run time
+
+Pearson and CCorr take well under a millisecond per channel pair. WTC takes about 0.03–0.15 s
+per pair (a few thousand samples, 0.02–0.1 Hz band), so two 20-channel participants (780 pairs)
+take about 0.5–2 minutes per session. For hundreds of sessions, split the data into several
+`session_glob` patterns and run them in parallel.
+
+### Validation
+
+On the Chen et al. (2025) social-touch fNIRS dataset (47 dyads, OSF sm7yt), version 2.0.0:
+- **Pearson** with the effective-df correction reproduced all 146,640 edges of the 1.0.0-based
+  analysis exactly (r, p and kept/not kept).
+- **CCorr** in 4-s windows over whole task segments gave very high values in real dyads and in
+  pseudo-dyads alike (Fisher z 1.45 vs 1.44, r ≈ 0.90), and the touch increase was the same in
+  both (+0.013 z). With pseudo-dyad thresholds, only the combined two-brain graph differed
+  from pseudo-dyads.
+- **WTC** (0.02–0.1 Hz) was higher in real dyads than in pseudo-dyads (mean coherence 0.344 vs
+  0.337; inter-brain edges kept 8.3% vs 5.3%; both p ≤ .0001), with no touch effect.
+
+Scripts and full results are on the `validation/chen2025` branch (`examples/chen2025/`).
 
 ## Input and output overview
 
@@ -191,12 +223,16 @@ secretly fNIRS-specific.
 ## Status
 
 Implemented: config-driven channel selection, pluggable epoching, generic
-file discovery, inter/intra-brain graph construction with node/graph metrics
+file discovery, a choice of connectivity measure (Pearson, Pearson with
+effective-df correction, wavelet transform coherence, circular correlation),
+inter/intra-brain graph construction with node/graph metrics
 and visualization, CLI.
 
-Planned: pluggable connectivity metrics beyond Pearson correlation (coherence,
-wavelet transform coherence, mutual information); N-participant hyperbrain
-graphs (currently pairwise-only); statistical group comparisons.
+Planned: further connectivity measures (e.g. mutual information); circular
+correlation in event-locked windows; built-in pseudo-dyad and surrogate
+thresholds for measures without a p-value; graph measures normalised by valid
+channels; N-participant hyperbrain graphs (currently pairwise-only); statistical
+group comparisons.
 
 ## Citation
 
@@ -210,7 +246,7 @@ https://doi.org/10.64898/2026.08.25.746918
 If you would also like to cite the software directly, please use the metadata
 provided in [`CITATION.cff`](CITATION.cff):
 
-Moshe, Y. H. (2026). *Hyperscanning Toolkit* (Version 1.0.0) [Computer software].
+Moshe, Y. H. (2026). *Hyperscanning Toolkit* (Version 2.0.0) [Computer software].
 https://github.com/yaelhm/hyperscanning-toolkit
 
 ## Development and attribution
