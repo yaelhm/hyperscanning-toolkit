@@ -66,7 +66,7 @@ def scan_channel_quality(df: pd.DataFrame, channels: List[str]) -> dict:
 def count_failed_pairs(edge_table: pd.DataFrame, expected_n_pairs: int) -> int:
     """Number of channel pairs that did not yield a usable correlation.
 
-    Two ways a pair can fail, given connectivity._correlate()'s behavior:
+    Two ways a pair can fail, given the connectivity measures' behaviour (methods.py):
       - it's entirely absent from edge_table (an exception was raised, e.g. too few
         finite samples or a fully non-finite pair), OR
       - it's present but raw_r is NaN (scipy returns (nan, nan) without raising for a

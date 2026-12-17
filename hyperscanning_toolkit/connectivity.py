@@ -13,6 +13,12 @@ Scientific Supervision:
     Dr. Anat Dahan
 
 This file is part of the Hyperscanning Toolkit.
+
+---
+
+v2: the coupling measure is selectable (ConnectivityConfig; see methods.py).
+With the default configuration (method "pearson", no correction) the output is identical to
+toolkit v1.0. Column "raw_r" holds the coupling value of whichever measure was used.
 """
 
 from __future__ import annotations
@@ -20,41 +26,41 @@ from __future__ import annotations
 from itertools import combinations
 from typing import List, Optional, Tuple
 
-import numpy as np
 import pandas as pd
-from scipy.stats import pearsonr
 
-from .config import ThresholdConfig
+from .config import ConnectivityConfig, ThresholdConfig
+from .methods import make_method
 
 EDGE_COLUMNS = ["source", "target", "weight", "raw_r", "p_value", "significant"]
 
 
-def _correlate(ts1: np.ndarray, ts2: np.ndarray) -> Optional[Tuple[float, float]]:
-    min_len = min(len(ts1), len(ts2))
-    if min_len < 3:
-        return None
-    try:
-        r, p_value = pearsonr(ts1[:min_len], ts2[:min_len])
-    except Exception as e:
-        print(f"    WARNING: Could not compute correlation: {e}")
-        return None
-    return float(r), float(p_value)
-
-
-def _finalize_edge_table(all_edges: list, thresholds: ThresholdConfig) -> Tuple[pd.DataFrame, pd.DataFrame]:
+def _finalize_edge_table(all_edges: list, thresholds: ThresholdConfig, uses_p: bool) -> Tuple[pd.DataFrame, pd.DataFrame]:
     if not all_edges:
         empty = pd.DataFrame(columns=EDGE_COLUMNS)
         return empty, empty.copy()
 
     edge_table = pd.DataFrame(all_edges)
-    edge_table["significant"] = (
-        (edge_table["p_value"] < thresholds.p_threshold)
-        & (edge_table["raw_r"] > thresholds.r_threshold)
-    )
+    keep = edge_table["raw_r"] > thresholds.r_threshold
+    if uses_p:
+        keep &= edge_table["p_value"] < thresholds.p_threshold
+    edge_table["significant"] = keep
     edge_table["weight"] = edge_table["raw_r"].where(edge_table["significant"], other=0.0)
-    edge_table = edge_table[EDGE_COLUMNS]
+    extra = [c for c in edge_table.columns if c not in EDGE_COLUMNS]
+    edge_table = edge_table[EDGE_COLUMNS + extra]
     significant_edges = edge_table[edge_table["significant"]].copy()
     return edge_table, significant_edges
+
+
+def _prepare(method, df: pd.DataFrame, channels: List[str], n: int) -> dict:
+    return {ch: method.prepare(df[ch].values[:n]) for ch in channels}
+
+
+def _edge(method, pa, pb, source: str, target: str) -> Optional[dict]:
+    res = method.pair(pa, pb)
+    if res is None:
+        return None
+    value, p_value, extra = res
+    return {"source": source, "target": target, "raw_r": value, "p_value": p_value, **extra}
 
 
 def compute_interbrain_connectivity(
@@ -65,24 +71,22 @@ def compute_interbrain_connectivity(
     label1: str,
     label2: str,
     thresholds: ThresholdConfig,
+    connectivity: Optional[ConnectivityConfig] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Fully connected inter-brain/inter-participant connectivity: all channels1 x channels2 pairs."""
+    """Fully connected inter-brain/inter-participant connectivity: all channels1 x channels2 pairs.
+
+    The two tables are truncated to their common length (as v1.0 did pair by pair)."""
+    method = make_method(connectivity)
+    n = min(len(df1), len(df2))
+    prep1 = _prepare(method, df1, channels1, n)
+    prep2 = _prepare(method, df2, channels2, n)
     all_edges = []
     for ch1 in channels1:
-        ts1 = df1[ch1].values
         for ch2 in channels2:
-            ts2 = df2[ch2].values
-            res = _correlate(ts1, ts2)
-            if res is None:
-                continue
-            r, p_value = res
-            all_edges.append({
-                "source": f"{label1}_{ch1}",
-                "target": f"{label2}_{ch2}",
-                "raw_r": r,
-                "p_value": p_value,
-            })
-    return _finalize_edge_table(all_edges, thresholds)
+            e = _edge(method, prep1[ch1], prep2[ch2], f"{label1}_{ch1}", f"{label2}_{ch2}")
+            if e is not None:
+                all_edges.append(e)
+    return _finalize_edge_table(all_edges, thresholds, method.name == "pearson")
 
 
 def compute_intrabrain_connectivity(
@@ -90,18 +94,14 @@ def compute_intrabrain_connectivity(
     channels: List[str],
     label: str,
     thresholds: ThresholdConfig,
+    connectivity: Optional[ConnectivityConfig] = None,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """Within-participant connectivity: all unique channel_i x channel_j pairs, i < j."""
+    method = make_method(connectivity)
+    prep = _prepare(method, df, channels, len(df))
     all_edges = []
     for ch1, ch2 in combinations(channels, 2):
-        res = _correlate(df[ch1].values, df[ch2].values)
-        if res is None:
-            continue
-        r, p_value = res
-        all_edges.append({
-            "source": f"{label}_{ch1}",
-            "target": f"{label}_{ch2}",
-            "raw_r": r,
-            "p_value": p_value,
-        })
-    return _finalize_edge_table(all_edges, thresholds)
+        e = _edge(method, prep[ch1], prep[ch2], f"{label}_{ch1}", f"{label}_{ch2}")
+        if e is not None:
+            all_edges.append(e)
+    return _finalize_edge_table(all_edges, thresholds, method.name == "pearson")

@@ -88,11 +88,43 @@ class ThresholdConfig:
 
 
 @dataclass
+class ConnectivityConfig:
+    """How the coupling of each channel pair is computed (v2).
+
+    method:
+        "pearson" - Pearson's r with its p-value (default; identical to v1.0).
+        "wtc"     - wavelet transform coherence, averaged over `frequency_band` and over time
+                    inside the cone of influence. Values 0..1; no p-value.
+        "ccorr"   - circular correlation of instantaneous phase (as in HyPyP). Values -1..1;
+                    no p-value. With `window_seconds`, computed per window and averaged.
+
+    sampling_rate:              Hz. Required for "wtc", and for "ccorr" with a band or windows.
+    autocorrelation_correction: "pearson" only: "none" (default) or "effective_df".
+    frequency_band:             [low, high] Hz. "wtc": band averaged over (required).
+                                "ccorr": optional zero-phase band-pass before phase extraction.
+    window_seconds:             "ccorr" only: non-overlapping window length (e.g. 4).
+    ccorr_absolute:             "ccorr" only: True (default, as HyPyP) averages |r| over windows
+                                (0..1); False averages the signed r (-1..1).
+
+    Edge thresholds: for "pearson" an edge is kept when p < p_threshold and r > r_threshold.
+    "wtc" and "ccorr" have no p-value, so an edge is kept when its value > r_threshold.
+    """
+
+    method: str = "pearson"
+    sampling_rate: Optional[float] = None
+    autocorrelation_correction: str = "none"
+    frequency_band: Optional[List[float]] = None
+    window_seconds: Optional[float] = None
+    ccorr_absolute: bool = True
+
+
+@dataclass
 class ToolkitConfig:
     channels: ChannelConfig = field(default_factory=ChannelConfig)
     epoching: EpochingConfig = field(default_factory=EpochingConfig)
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     thresholds: ThresholdConfig = field(default_factory=ThresholdConfig)
+    connectivity: ConnectivityConfig = field(default_factory=ConnectivityConfig)
     output_dir: str = "outputs"
     config_path: Optional[str] = None
     """Path this config was loaded from, if any (set by from_yaml). None if built via from_dict."""
@@ -105,6 +137,7 @@ class ToolkitConfig:
             epoching=EpochingConfig(**data.get("epoching", {})),
             discovery=DiscoveryConfig(**data.get("discovery", {})),
             thresholds=ThresholdConfig(**data.get("thresholds", {})),
+            connectivity=ConnectivityConfig(**data.get("connectivity", {})),
             output_dir=data.get("output_dir", "outputs"),
         )
 

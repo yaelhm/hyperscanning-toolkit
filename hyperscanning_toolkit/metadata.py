@@ -24,7 +24,10 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from dataclasses import asdict
+
 from ._version import __version__
+from .methods import method_label
 
 
 def _package_version(module_name: str) -> str:
@@ -106,7 +109,8 @@ def build_graph_run_metadata(
         "participant_count": len(channels_by_participant),
         "number_of_channels": {p: len(chs) for p, chs in channels_by_participant.items()},
         "channels": channels_by_participant,
-        "connectivity_method": "pearson_correlation",
+        "connectivity_method": method_label(getattr(cfg, "connectivity", None)),
+        "connectivity_parameters": asdict(cfg.connectivity) if getattr(cfg, "connectivity", None) is not None else None,
         "threshold_parameters": {
             "p_threshold": cfg.thresholds.p_threshold,
             "r_threshold": cfg.thresholds.r_threshold,

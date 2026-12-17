@@ -23,4 +23,4 @@ Bump this one string for every release; pyproject.toml reads it dynamically
 updated in two places.
 """
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"  # v2: selectable connectivity measure (pearson / wtc / ccorr)

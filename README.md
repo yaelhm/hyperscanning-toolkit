@@ -1,6 +1,10 @@
 # Hyperscanning Toolkit
 
-**Version 1.0.0**
+**Version 2.0.0** — adds a choice of connectivity measure:
+Pearson (as in 1.0.0, optionally with an autocorrelation correction), wavelet transform
+coherence (WTC) or circular correlation (CCorr). With the default settings the output is
+identical to version 1.0.0. See [Connectivity measures](#connectivity-measures)
+and `V2_CHANGES.md`.
 
 A config-driven pipeline for building inter-brain (dyadic) and intra-brain
 functional connectivity graphs from hyperscanning timeseries data. The core
@@ -88,8 +92,39 @@ thresholds:
   p_threshold: 0.05
   r_threshold: 0.0
 
+connectivity:            # optional; omitted = Pearson exactly as in 1.0.0
+  method: pearson        # "pearson" | "wtc" | "ccorr"
+  # autocorrelation_correction: none   # pearson only: "none" | "effective_df"
+  # sampling_rate: 7.8125              # Hz; needed for wtc, and for ccorr with a band or windows
+  # frequency_band: [0.02, 0.1]        # wtc: band averaged over; ccorr: optional band-pass
+  # window_seconds: 4                  # ccorr only
+  # ccorr_absolute: true               # ccorr only; true = |r| per window, as HyPyP
+
 output_dir: outputs
 ```
+
+## Connectivity measures
+
+| `method` | Value per channel pair | p-value | Edge kept when | Required settings |
+|---|---|---|---|---|
+| `pearson` (default) | Pearson's r | yes | p < `p_threshold` and r > `r_threshold` | none |
+| `pearson` + `autocorrelation_correction: effective_df` | Pearson's r | yes, from an effective sample size (Bartlett; Pyper & Peterman), column `n_eff` | as above | none |
+| `wtc` | wavelet transform coherence (Morlet, Grinsted et al. 2004), mean over `frequency_band` and over time inside the cone of influence; 0..1 | no | value > `r_threshold` | `sampling_rate`, `frequency_band` |
+| `ccorr` | circular correlation of instantaneous (Hilbert) phase, as in HyPyP; per `window_seconds` window and averaged; 0..1 with `ccorr_absolute: true` | no | value > `r_threshold` | `sampling_rate` if a band or windows are set |
+
+Notes:
+- `raw_r` in the edge tables holds the value of whichever measure was used; `run_metadata.json`
+  records `connectivity_method` and all `connectivity_parameters`.
+- WTC and CCorr have no analytic p-value, so `r_threshold` is the only edge rule. Choose it
+  from a null distribution (pseudo-dyads or surrogates) rather than a fixed number:
+  `all_tested_edges.csv` keeps every value for that purpose.
+- CCorr in short windows is high even for unrelated slow signals: within a window shorter than
+  one cycle, the phase of any slow signal simply advances, so independent signals correlate.
+  HyPyP also takes |r| per window. Compare against pseudo-dyads.
+- CCorr windows are consecutive fixed-length windows of each table. For event-locked epochs
+  (e.g. 4 s around stimulus onset), cut the epochs into the input tables first.
+- `wtc` and `ccorr` treat a channel with any missing value as unusable (value NaN), as
+  Pearson does.
 
 ## Input and output overview
 
@@ -113,7 +148,7 @@ touching any code.
    (`outputs/channel_inspection/valid_channels_all_sessions.csv`).
 2. **extract** — applies the configured epoching strategy per file and writes
    cleaned CSVs (`outputs/cleaned_epochs/`).
-3. **graphs** — computes Pearson-correlation connectivity between every pair
+3. **graphs** — computes connectivity (Pearson by default; WTC or CCorr if configured) between every pair
    of channels (within a participant for intra-brain, across each pair of
    participants in a session for inter-brain), thresholds by
    `p_threshold`/`r_threshold`, and writes adjacency matrices, edge tables,
@@ -131,7 +166,8 @@ hyperscanning_toolkit/
 ├── discovery.py         # generic file discovery + cleaned-filename encoding + duplicate-subject detection
 ├── channels.py          # channel/column selection
 ├── epoching.py           # epoch-extraction strategies
-├── connectivity.py       # Pearson correlation + significance thresholding
+├── connectivity.py       # pairwise connectivity tables + thresholding
+├── methods.py            # connectivity measures: pearson (+ effective df), wtc, ccorr
 ├── graphs.py              # graph construction, metrics, visualization
 ├── diagnostics.py         # constant-channel / all-NaN-file detection (reporting only, no math change)
 ├── run_summary.py         # aggregate run counters + human-readable summary
@@ -146,7 +182,9 @@ hyperscanning_toolkit/
 python -m pytest tests/
 ```
 
-`tests/test_pipeline.py` runs the full pipeline against a synthetic dataset
+`tests/test_connectivity_methods.py` checks each measure (Pearson against scipy, the
+effective-df formula, CCorr against HyPyP, WTC on synthetic coupled signals) and runs the
+pipeline once per measure. `tests/test_pipeline.py` runs the full pipeline against a synthetic dataset
 with made-up column names and epoch markers, to confirm the toolkit isn't
 secretly fNIRS-specific.
 

@@ -39,6 +39,7 @@ from .graphs import (
     visualize_intrabrain_graph,
 )
 from .io_utils import load_table
+from .methods import make_method
 from .metadata import build_graph_run_metadata, get_environment_info, get_run_context, write_run_metadata
 from .run_summary import RunSummary
 
@@ -138,7 +139,7 @@ def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_
                              summary: Optional[RunSummary] = None, run_context: Optional[dict] = None,
                              environment_info: Optional[dict] = None) -> Optional[dict]:
     label = f"S{subject_id}"
-    edge_table, significant_edges = compute_intrabrain_connectivity(df, channels, label, cfg.thresholds)
+    edge_table, significant_edges = compute_intrabrain_connectivity(df, channels, label, cfg.thresholds, cfg.connectivity)
 
     if summary is not None:
         n_expected = len(channels) * (len(channels) - 1) // 2
@@ -183,7 +184,7 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
                              summary: Optional[RunSummary] = None, run_context: Optional[dict] = None,
                              environment_info: Optional[dict] = None) -> Optional[dict]:
     label1, label2 = f"S{s1}", f"S{s2}"
-    edge_table, significant_edges = compute_interbrain_connectivity(df1, df2, channels1, channels2, label1, label2, cfg.thresholds)
+    edge_table, significant_edges = compute_interbrain_connectivity(df1, df2, channels1, channels2, label1, label2, cfg.thresholds, cfg.connectivity)
 
     if summary is not None:
         n_expected = len(channels1) * len(channels2)
@@ -230,6 +231,7 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
 
 def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict[str, pd.DataFrame]:
     """Build inter-brain (pairwise) and intra-brain graphs from the cleaned epoch files."""
+    make_method(cfg.connectivity)  # validate the connectivity settings before any work
     groups = _group_cleaned_files(cfg)
     if not groups:
         print(f"No cleaned files found under {Path(cfg.output_dir) / 'cleaned_epochs'}. Run 'extract' first.")
