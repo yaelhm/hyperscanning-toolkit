@@ -112,6 +112,7 @@ def build_graph_run_metadata(
         "connectivity_method": method_label(getattr(cfg, "connectivity", None)),
         "connectivity_parameters": asdict(cfg.connectivity) if getattr(cfg, "connectivity", None) is not None else None,
         "threshold_parameters": asdict(cfg.thresholds),
+        "graph_parameters": asdict(cfg.graphs) if getattr(cfg, "graphs", None) is not None else None,
         "warnings": run_context.get("warnings", []),
         "channel_selection": {
             "mode": cfg.channels.mode,

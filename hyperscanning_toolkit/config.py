@@ -156,12 +156,40 @@ class ConnectivityConfig:
 
 
 @dataclass
+class GraphConfig:
+    """Graph outputs (v2.2).
+
+    combined:         also build, for every pair of participants in a session, one combined
+                      two-brain ("hyper-brain") graph: both participants' channels as nodes, with
+                      the kept edges of both intra-brain graphs and of the inter-brain graph.
+                      Written to graphs/combined/; off by default.
+    community_method: "greedy" (Clauset-Newman-Moore, deterministic; default) or "louvain".
+    resolution:       modularity resolution (1 = standard modularity; higher = smaller modules).
+    louvain_runs:     "louvain" only: runs with seeds seed, seed+1, ...; the partition with the
+                      highest modularity is kept.
+    seed:             random seed for "louvain".
+    """
+    combined: bool = False
+    community_method: str = "greedy"
+    resolution: float = 1.0
+    louvain_runs: int = 1
+    seed: int = 0
+
+    def __post_init__(self):
+        if self.community_method not in ("greedy", "louvain"):
+            raise ValueError(f"graphs.community_method must be 'greedy' or 'louvain', got {self.community_method!r}")
+        if self.resolution <= 0:
+            raise ValueError("graphs.resolution must be > 0")
+
+
+@dataclass
 class ToolkitConfig:
     channels: ChannelConfig = field(default_factory=ChannelConfig)
     epoching: EpochingConfig = field(default_factory=EpochingConfig)
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
     thresholds: ThresholdConfig = field(default_factory=ThresholdConfig)
     connectivity: ConnectivityConfig = field(default_factory=ConnectivityConfig)
+    graphs: GraphConfig = field(default_factory=GraphConfig)
     output_dir: str = "outputs"
     config_path: Optional[str] = None
     """Path this config was loaded from, if any (set by from_yaml). None if built via from_dict."""
@@ -175,6 +203,7 @@ class ToolkitConfig:
             discovery=DiscoveryConfig(**data.get("discovery", {})),
             thresholds=ThresholdConfig(**data.get("thresholds", {})),
             connectivity=ConnectivityConfig(**data.get("connectivity", {})),
+            graphs=GraphConfig(**(data.get("graphs") or {})),
             output_dir=data.get("output_dir", "outputs"),
         )
 

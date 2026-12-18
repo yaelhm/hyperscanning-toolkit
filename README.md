@@ -1,11 +1,12 @@
 # Hyperscanning Toolkit
 
-**Version 2.1.0** — version 2.0 added a choice of connectivity measure:
+**Version 2.2.0** — version 2.0 added a choice of connectivity measure:
 Pearson (as in 1.0.0, optionally with an autocorrelation correction), wavelet transform
 coherence (WTC) or circular correlation (CCorr). Version 2.1 adds safeguards for measures
 without a p-value: per-edge thresholds from pseudo-dyads or surrogates, CCorr windows locked to
-events, and a warning when CCorr windows are too short. With the default settings the output is
-identical to version 1.0.0. See [Connectivity measures](#connectivity-measures)
+events, and a warning when CCorr windows are too short. Version 2.2 adds the combined two-brain
+("hyper-brain") graph with its module measures, and density over valid channel pairs. With the
+default settings the output is identical to version 1.0.0, apart from one added column. See [Connectivity measures](#connectivity-measures)
 and `V2_CHANGES.md`.
 
 A config-driven pipeline for building inter-brain (dyadic) and intra-brain
@@ -167,6 +168,39 @@ The edge table then has a `null_threshold` column. Intra-brain edges are not aff
 depend only on `null_seed` and the group or session, so re-runs give the same thresholds. A null
 pair runs the same computation as a real one, so WTC with many surrogates is slow.
 
+### Combined two-brain graph (2.2)
+
+The inter-brain graph holds only edges between the two participants, and each intra-brain graph
+only edges within one. The combined graph puts both participants' channels in one graph with the
+kept edges of all three, so community detection can find modules that span both brains:
+
+```yaml
+graphs:
+  combined: true              # default false
+  community_method: greedy    # "greedy" (deterministic; default) | "louvain"
+  resolution: 1.0             # higher = smaller modules
+  louvain_runs: 1             # louvain only: best of n runs (by modularity)
+  seed: 0
+```
+
+Per pair of participants, `graphs/combined/<levels>/subject_a_vs_subject_b/` holds
+`edge_table.csv` (each edge marked `inter` or `within`), `modules.csv`, `adjacency_matrix.csv`,
+`node_metrics.csv`, `graph_metrics.csv` and `run_metadata.json`; `graphs/combined_graph_summary.csv`
+has one row per pair. Measures: modularity, global efficiency, number of modules, modules
+containing both participants (`n_mixed_modules`, `mixed_module_share`), and
+`inter_within_ratio` = inter-brain edges inside modules / within-brain edges inside modules.
+Channels whose pairs could not be computed (e.g. an all-NaN channel) are left out as nodes.
+No coupling value is computed twice: the combined graph reuses the intra- and inter-brain edges.
+
+Module measures depend on the edge test and the community method; report both, and compare with
+pseudo-dyads. On the Chen et al. (2025) data a touch effect on `inter_within_ratio` appeared with
+effective-df edges and greedy modules but not with weighted graphs or a fixed share of edges per
+graph (see `examples/chen2025/analysis/hyperbrain_robustness.py` on `validation/chen2025`).
+
+Every intra- and inter-brain `graph_metrics.csv` now also has `density_valid_pairs`: kept edges
+divided by the channel pairs that have a value, so a bad channel does not count as missing edges
+(`density` is unchanged).
+
 ### Run time
 
 Pearson and CCorr take well under a millisecond per channel pair. WTC takes about 0.03–0.15 s
@@ -202,6 +236,7 @@ touching any code.
 - `graphs/{inter,intra}/.../` — per-graph `adjacency_matrix.csv`, `edge_table.csv`,
   `all_tested_edges.csv`, `graph_metrics.csv`, `node_metrics.csv`, `graph.png`,
   and `run_metadata.json`, plus dataset-wide `graphs/{inter,intra}_graph_summary.csv`.
+- `graphs/combined/.../` and `graphs/combined_graph_summary.csv` — with `graphs.combined: true`.
 
 ## Pipeline stages
 
@@ -247,7 +282,9 @@ python -m pytest tests/
 
 `tests/test_connectivity_methods.py` checks each measure (Pearson against scipy, the
 effective-df formula, CCorr against HyPyP, WTC on synthetic coupled signals) and runs the
-pipeline once per measure. `tests/test_ccorr_safeguards.py` checks the short-window warning,
+pipeline once per measure. `tests/test_combined_graph.py` checks that the combined graph finds a
+module shared by both brains, its measures, bad-channel handling and the pipeline outputs.
+`tests/test_ccorr_safeguards.py` checks the short-window warning,
 event-locked windows against a window-by-window computation, and that pseudo-dyad thresholds keep
 partner-specific coupling but not coupling from a shared task. `tests/test_pipeline.py` runs the full pipeline against a synthetic dataset
 with made-up column names and epoch markers, to confirm the toolkit isn't
@@ -265,9 +302,11 @@ Implemented in 2.1: per-edge null thresholds from pseudo-dyads or circular-shift
 surrogates; event-locked windows for circular correlation; a warning for circular
 correlation in windows shorter than one cycle of the signal.
 
-Planned: further connectivity measures (e.g. mutual information); the combined
-two-brain graph and its module measures; graph measures normalised by valid
-channels; N-participant hyperbrain graphs (currently pairwise-only); statistical
+Implemented in 2.2: the combined two-brain graph with module measures (greedy or Louvain);
+density over valid channel pairs. On the Chen et al. (2025) data the combined-graph measures
+equal those of the validation's own analysis code for all 328 graphs.
+
+Planned: further connectivity measures (e.g. mutual information); N-participant hyperbrain graphs (currently pairwise-only); statistical
 group comparisons.
 
 ## Citation
@@ -282,7 +321,7 @@ https://doi.org/10.64898/2026.08.25.746918
 If you would also like to cite the software directly, please use the metadata
 provided in [`CITATION.cff`](CITATION.cff):
 
-Moshe, Y. H. (2026). *Hyperscanning Toolkit* (Version 2.1.0) [Computer software].
+Moshe, Y. H. (2026). *Hyperscanning Toolkit* (Version 2.2.0) [Computer software].
 https://github.com/yaelhm/hyperscanning-toolkit
 
 ## Development and attribution

@@ -163,6 +163,7 @@ def compute_interbrain_graph_metrics(
     )
     metrics["group_a_nodes_connected"] = sum(1 for n in group_a_nodes if G.degree(n) > 0)
     metrics["group_b_nodes_connected"] = sum(1 for n in group_b_nodes if G.degree(n) > 0)
+    metrics["density_valid_pairs"] = valid_pair_density(edge_table)
 
     return metrics
 
@@ -171,6 +172,7 @@ def compute_intrabrain_graph_metrics(G: nx.Graph, edge_table: pd.DataFrame) -> d
     """Graph-level metrics for a single-participant intra-brain graph."""
     metrics = _common_graph_metrics(G, edge_table)
     metrics["modularity"] = compute_modularity(G)
+    metrics["density_valid_pairs"] = valid_pair_density(edge_table)
     return metrics
 
 
@@ -247,3 +249,103 @@ def visualize_intrabrain_graph(
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
     print(f"    Saved graph visualization: {output_path.name}")
+
+
+# ---------------------------------------------------------------------------------------------
+# v2.2: density over valid channel pairs, and the combined two-brain ("hyper-brain") graph
+# ---------------------------------------------------------------------------------------------
+
+def valid_pair_density(edge_table: pd.DataFrame) -> float:
+    """Kept edges / channel pairs with a finite coupling value. Unlike `density` (which counts
+    every possible pair of nodes), pairs that could not be computed - e.g. a bad, all-NaN
+    channel - are not counted as absent edges."""
+    if edge_table is None or len(edge_table) == 0:
+        return np.nan
+    valid = np.isfinite(pd.to_numeric(edge_table["raw_r"], errors="coerce"))
+    n_valid = int(valid.sum())
+    if n_valid == 0:
+        return np.nan
+    return float((edge_table["significant"].astype(bool) & valid).sum() / n_valid)
+
+
+def detect_communities(G: nx.Graph, method: str = "greedy", resolution: float = 1.0,
+                       seed: int = 0, n_runs: int = 1) -> List[set]:
+    """Weighted community detection. "greedy": Clauset-Newman-Moore greedy modularity
+    (deterministic). "louvain": Louvain, `n_runs` runs with seeds seed, seed+1, ...; the
+    partition with the highest modularity is returned."""
+    comm = nx.algorithms.community
+    if G.number_of_edges() == 0:
+        return [{n} for n in G.nodes()]
+    if method == "greedy":
+        return [set(c) for c in comm.greedy_modularity_communities(G, weight="weight", resolution=resolution)]
+    if method == "louvain":
+        runs = [comm.louvain_communities(G, weight="weight", resolution=resolution, seed=seed + i)
+                for i in range(max(1, n_runs))]
+        return [set(c) for c in max(runs, key=lambda c: comm.modularity(G, c, weight="weight", resolution=resolution))]
+    raise ValueError(f"unknown community method {method!r} (use 'greedy' or 'louvain')")
+
+
+def _valid_nodes(edge_table: pd.DataFrame) -> set:
+    if edge_table is None or len(edge_table) == 0:
+        return set()
+    ok = np.isfinite(pd.to_numeric(edge_table["raw_r"], errors="coerce"))
+    return set(edge_table.loc[ok, "source"]) | set(edge_table.loc[ok, "target"])
+
+
+def build_combined_graph(intra_a: pd.DataFrame, intra_b: pd.DataFrame, inter: pd.DataFrame,
+                         label_a: str, label_b: str) -> nx.Graph:
+    """One graph of both participants' channels: the kept edges of both intra-brain graphs and
+    of the inter-brain graph, weighted by their coupling value. Nodes are channels with at least
+    one finite (computable) pair, so bad channels do not enter as isolated nodes. Node names must
+    start with the participant label (as the toolkit writes them, e.g. "S1_ch3")."""
+    G = nx.Graph()
+    for label, tables in ((label_a, (intra_a, inter)), (label_b, (intra_b, inter))):
+        nodes = set().union(*(_valid_nodes(t) for t in tables))
+        G.add_nodes_from(sorted(n for n in nodes if n.startswith(f"{label}_")), participant=label)
+    for t in (intra_a, intra_b, inter):
+        if t is None or len(t) == 0:
+            continue
+        kept = t[t["significant"].astype(bool) & (t["weight"] > 0)]
+        for s, tg, w in kept[["source", "target", "weight"]].itertuples(index=False):
+            G.add_edge(s, tg, weight=float(w))
+    return G
+
+
+def compute_combined_graph_metrics(G: nx.Graph, communities: List[set],
+                                   edge_tables: Optional[List[pd.DataFrame]] = None) -> dict:
+    """Graph-level metrics of a combined two-brain graph and its modules.
+
+    inter_within_ratio: inter-brain edges inside modules / within-brain edges inside modules
+        (how far the two brains are integrated into shared modules; NaN if no within-brain edge
+        lies inside a module).
+    mixed_module_share: modules containing channels of both participants / all modules.
+    """
+    part = nx.get_node_attributes(G, "participant")
+    member = {n: i for i, c in enumerate(communities) for n in c}
+    inter_in = within_in = inter_all = 0
+    for u, v in G.edges():
+        cross = part.get(u) != part.get(v)
+        inter_all += cross
+        if member.get(u) == member.get(v):
+            inter_in += cross
+            within_in += not cross
+    n_mixed = sum(len({part.get(n) for n in c}) == 2 for c in communities)
+    n_mod = len(communities)
+    m = {
+        "number_of_nodes": G.number_of_nodes(),
+        "number_of_edges": G.number_of_edges(),
+        "number_of_inter_edges": inter_all,
+        "number_of_within_edges": G.number_of_edges() - inter_all,
+        "global_efficiency": nx.global_efficiency(G) if G.number_of_nodes() > 1 else 0.0,
+        "modularity": (float(nx.algorithms.community.modularity(G, communities, weight="weight"))
+                       if G.number_of_edges() else np.nan),
+        "n_modules": n_mod,
+        "n_mixed_modules": n_mixed,
+        "mixed_module_share": n_mixed / n_mod if n_mod else np.nan,
+        "inter_edges_in_modules": inter_in,
+        "within_edges_in_modules": within_in,
+        "inter_within_ratio": inter_in / within_in if within_in else np.nan,
+    }
+    if edge_tables is not None:
+        m["density_valid_pairs"] = valid_pair_density(pd.concat([t for t in edge_tables if t is not None and len(t)]))
+    return m

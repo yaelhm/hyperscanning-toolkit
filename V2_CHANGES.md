@@ -9,6 +9,26 @@ It lives on its own branch, `v2`, built from `master` (1.0.0); `master` is uncha
 validation of 2.0.0 on the Chen et al. (2025) data is on the `validation/chen2025` branch
 (`examples/chen2025/run_toolkit_v2.py` and `analysis/v2_*.py`); results are summarised below.
 
+## 2.2.0: combined two-brain graph
+
+Graphs of one brain, or only of the links between two, cannot show whether the two brains form
+shared modules. Version 2.2.0 adds:
+
+| File | Change |
+|---|---|
+| `hyperscanning_toolkit/graphs.py` | `build_combined_graph`, `detect_communities` (greedy or Louvain, resolution, seed), `compute_combined_graph_metrics` (modularity, global efficiency, modules, mixed modules, `inter_within_ratio`); `valid_pair_density`, added as `density_valid_pairs` to every intra- and inter-brain `graph_metrics.csv` |
+| `hyperscanning_toolkit/config.py` | new `graphs` section: `combined` (default false), `community_method`, `resolution`, `louvain_runs`, `seed` |
+| `hyperscanning_toolkit/pipeline.py` | with `graphs.combined: true`, one combined graph per pair of participants, from the edges already computed; `graphs/combined/...` and `graphs/combined_graph_summary.csv` |
+| `hyperscanning_toolkit/metadata.py` | graph settings in every `run_metadata.json` |
+| `tests/test_combined_graph.py` | **new**: 7 tests |
+| `README.md`, `CITATION.cff`, `_version.py` | documentation; version `2.2.0` |
+
+With `graphs.combined` left false, outputs are those of 2.1.0 plus the `density_valid_pairs`
+column. Check on the Chen et al. (2025) data: the combined graphs built from the validation's
+effective-df edges give the same `inter_within_ratio`, modularity, global efficiency and number of
+mixed modules as the validation's own analysis code (`examples/chen2025/analysis/combined_graph.py`)
+for all 328 graphs (difference 0).
+
 ## 2.1.0: safeguards for measures without a p-value
 
 The validation showed that circular correlation (CCorr) in short windows is high even for people

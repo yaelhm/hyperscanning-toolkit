@@ -31,10 +31,13 @@ from .diagnostics import count_failed_pairs, scan_channel_quality
 from .discovery import CLEANED_SUFFIX, cleaned_filename, discover_sessions, parse_cleaned_filename
 from .epoching import extract_epochs
 from .graphs import (
+    build_combined_graph,
     build_graph,
+    compute_combined_graph_metrics,
     compute_interbrain_graph_metrics,
     compute_intrabrain_graph_metrics,
     compute_node_metrics,
+    detect_communities,
     visualize_bipartite_graph,
     visualize_intrabrain_graph,
 )
@@ -138,9 +141,12 @@ def _group_cleaned_files(cfg: ToolkitConfig) -> Dict[tuple, dict]:
 
 def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_id: str, df: pd.DataFrame, channels,
                              summary: Optional[RunSummary] = None, run_context: Optional[dict] = None,
-                             environment_info: Optional[dict] = None) -> Optional[dict]:
+                             environment_info: Optional[dict] = None,
+                             edge_store: Optional[dict] = None) -> Optional[dict]:
     label = f"S{subject_id}"
     edge_table, significant_edges = compute_intrabrain_connectivity(df, channels, label, cfg.thresholds, cfg.connectivity)
+    if edge_store is not None:
+        edge_store[("intra", subject_id)] = edge_table
 
     if summary is not None:
         n_expected = len(channels) * (len(channels) - 1) // 2
@@ -184,7 +190,8 @@ def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_
 def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str, s2: str, df1: pd.DataFrame, df2: pd.DataFrame, channels1, channels2,
                              summary: Optional[RunSummary] = None, run_context: Optional[dict] = None,
                              environment_info: Optional[dict] = None,
-                             null_thresholds: Optional[dict] = None) -> Optional[dict]:
+                             null_thresholds: Optional[dict] = None,
+                             edge_store: Optional[dict] = None) -> Optional[dict]:
     label1, label2 = f"S{s1}", f"S{s2}"
     null_table = None
     if cfg.thresholds.null_model == "circular_shift":
@@ -193,6 +200,8 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
             tuple(levels.values()) + (s1, s2))
     edge_table, significant_edges = compute_interbrain_connectivity(df1, df2, channels1, channels2, label1, label2, cfg.thresholds, cfg.connectivity,
                                                                     null_thresholds=null_thresholds)
+    if edge_store is not None:
+        edge_store[("inter", s1, s2)] = edge_table
 
     if summary is not None:
         n_expected = len(channels1) * len(channels2)
@@ -239,6 +248,41 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
     return {**levels, "subject_a": s1, "subject_b": s2, "graph_type": "inter", **metrics}
 
 
+def _build_combined_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str, s2: str, edge_store: dict,
+                          run_context: Optional[dict] = None, environment_info: Optional[dict] = None,
+                          channels_by_participant: Optional[dict] = None) -> Optional[dict]:
+    """Combined two-brain graph of one pair of participants, from edges already computed for
+    their intra- and inter-brain graphs (no coupling value is computed twice)."""
+    label1, label2 = f"S{s1}", f"S{s2}"
+    tables = [edge_store.get(("intra", s1)), edge_store.get(("intra", s2)), edge_store.get(("inter", s1, s2))]
+    G = build_combined_graph(*tables, label1, label2)
+    gc = cfg.graphs
+    comms = detect_communities(G, gc.community_method, gc.resolution, gc.seed, gc.louvain_runs)
+    metrics = compute_combined_graph_metrics(G, comms, tables)
+
+    out_dir = Path(cfg.output_dir) / "graphs" / "combined" / Path(*levels.values()) / f"subject_{s1}_vs_subject_{s2}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    nodes = sorted(G.nodes())
+    nx.to_pandas_adjacency(G, nodelist=nodes, weight="weight").to_csv(out_dir / "adjacency_matrix.csv")
+    pd.DataFrame([{"source": u, "target": v, "weight": w,
+                   "type": "inter" if G.nodes[u]["participant"] != G.nodes[v]["participant"] else "within"}
+                  for u, v, w in G.edges(data="weight")],
+                 columns=["source", "target", "weight", "type"]).to_csv(out_dir / "edge_table.csv", index=False)
+    pd.DataFrame([{"node": n, "participant": G.nodes[n]["participant"], "module": i}
+                  for i, c in enumerate(comms) for n in sorted(c)]).to_csv(out_dir / "modules.csv", index=False)
+    pd.DataFrame([metrics]).to_csv(out_dir / "graph_metrics.csv", index=False)
+    compute_node_metrics(G, nx.get_node_attributes(G, "participant")).to_csv(out_dir / "node_metrics.csv", index=False)
+
+    if run_context is not None and environment_info is not None:
+        write_run_metadata(build_graph_run_metadata(
+            cfg, run_context, environment_info, graph_type="combined",
+            session_identifier="/".join(levels.values()),
+            channels_by_participant=channels_by_participant or {}, output_directory=out_dir), out_dir)
+
+    return {**levels, "subject_a": s1, "subject_b": s2, "graph_type": "combined",
+            "community_method": gc.community_method, "resolution": gc.resolution, **metrics}
+
+
 def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict[str, pd.DataFrame]:
     """Build inter-brain (pairwise) and intra-brain graphs from the cleaned epoch files."""
     method = make_method(cfg.connectivity)  # validate the connectivity settings before any work
@@ -255,6 +299,7 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
 
     inter_summaries = []
     intra_summaries = []
+    combined_summaries = []
 
     loaded = []
     for key, group in groups.items():
@@ -329,13 +374,15 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
         if cfg.thresholds.null_model == "pseudo_dyads":
             gkey = tuple(v for k, v in levels.items() if k != cfg.thresholds.null_pair_level)
             null_thr = pseudo.get(gkey, ({}, None, 0))[0]
+        edge_store = {} if cfg.graphs.combined else None
 
         for subject_id, df in dfs.items():
             channels = channels_map[subject_id]
             if len(channels) < 2:
                 continue
             graph_summary = _build_intrabrain_graph(cfg, levels, subject_id, df, channels, summary=summary,
-                                                      run_context=run_context, environment_info=environment_info)
+                                                      run_context=run_context, environment_info=environment_info,
+                                                      edge_store=edge_store)
             if graph_summary:
                 intra_summaries.append(graph_summary)
 
@@ -343,9 +390,14 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
         for s1, s2 in combinations(subject_ids, 2):
             graph_summary = _build_interbrain_graph(cfg, levels, s1, s2, dfs[s1], dfs[s2], channels_map[s1], channels_map[s2],
                                                       summary=summary, run_context=run_context, environment_info=environment_info,
-                                                      null_thresholds=null_thr)
+                                                      null_thresholds=null_thr, edge_store=edge_store)
             if graph_summary:
                 inter_summaries.append(graph_summary)
+            if edge_store is not None:
+                combined = _build_combined_graph(cfg, levels, s1, s2, edge_store, run_context, environment_info,
+                                                 {f"subject_{s1}": channels_map[s1], f"subject_{s2}": channels_map[s2]})
+                if combined:
+                    combined_summaries.append(combined)
 
     summary_dir = Path(cfg.output_dir) / "graphs"
     summary_dir.mkdir(parents=True, exist_ok=True)
@@ -355,6 +407,14 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
     inter_df.to_csv(summary_dir / "inter_graph_summary.csv", index=False)
     intra_df.to_csv(summary_dir / "intra_graph_summary.csv", index=False)
 
+    result = {"inter": inter_df, "intra": intra_df}
+    if cfg.graphs.combined:
+        combined_df = pd.DataFrame(combined_summaries)
+        combined_df.to_csv(summary_dir / "combined_graph_summary.csv", index=False)
+        result["combined"] = combined_df
+        print(f"Built {len(combined_summaries)} combined two-brain graph(s). "
+              f"Saved: {summary_dir / 'combined_graph_summary.csv'}")
+
     if summary is not None:
         summary.n_intra_graphs = len(intra_summaries)
         summary.n_inter_graphs = len(inter_summaries)
@@ -363,7 +423,7 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
     print(f"Saved: {summary_dir / 'inter_graph_summary.csv'}")
     print(f"Saved: {summary_dir / 'intra_graph_summary.csv'}")
 
-    return {"inter": inter_df, "intra": intra_df}
+    return result
 
 
 def run_all(cfg: ToolkitConfig) -> Dict[str, pd.DataFrame]:
