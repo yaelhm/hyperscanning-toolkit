@@ -42,12 +42,18 @@ ccorr     Circular correlation of instantaneous phase, as in HyPyP (Ayrolles et 
           the signed value is averaged (range -1..1). No p-value.
           Note: because of the absolute value, unrelated signals give clearly positive values,
           especially in short windows; compare against pseudo-dyads or surrogates.
+          v2.1: windows can instead be locked to events (ccorr_event_column/_pattern/_window):
+          one window per marker onset, e.g. [-2, 2] s around picture onset; the k-th window of
+          one participant is paired with the k-th window of the other. window_check() reports
+          when windows are shorter than one cycle of the signal (see check_ccorr_windows).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Optional, Tuple
+
+import re
 
 import numpy as np
 from scipy import signal, stats
@@ -86,7 +92,7 @@ class Pearson:
 
     name = "pearson"
 
-    def prepare(self, ts: np.ndarray):
+    def prepare(self, ts: np.ndarray, onsets=None):
         ts = np.asarray(ts, dtype=float)
         if self.correction == "effective_df":
             n = len(ts)
@@ -190,7 +196,7 @@ class WaveletCoherence:
         periods = FOURIER_FACTOR * self.scales
         return periods[:, None] <= coi[None, :]
 
-    def prepare(self, ts: np.ndarray):
+    def prepare(self, ts: np.ndarray, onsets=None):
         x = np.asarray(ts, dtype=float)
         if len(x) < 3 or not np.all(np.isfinite(x)) or np.std(x) == 0:
             return x, None, None
@@ -217,26 +223,99 @@ class WaveletCoherence:
 # --------------------------------------------------------------------------- CCorr
 
 
+def _marker_text(v) -> str:
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return ""
+    if isinstance(v, (float, np.floating)) and float(v).is_integer():
+        return str(int(v))
+    return str(v).strip()
+
+
+def find_event_onsets(markers, pattern: str) -> np.ndarray:
+    """Row indices where a marker matching `pattern` (regex, full match) starts.
+
+    A marker held over several consecutive rows counts once, at its first row. Numeric codes are
+    compared as integers ("22", not "22.0")."""
+    rx = re.compile(pattern)
+    hit = np.array([bool(rx.fullmatch(_marker_text(v))) for v in markers], dtype=bool)
+    return np.flatnonzero(hit & ~np.r_[False, hit[:-1]])
+
+
+def spectral_median_frequency(x: np.ndarray, sampling_rate: float) -> float:
+    """Frequency (Hz) below which half of the signal's power lies, DC excluded (Welch)."""
+    x = np.asarray(x, dtype=float)
+    x = x[np.isfinite(x)]
+    if len(x) < 16 or np.std(x) == 0:
+        return np.nan
+    f, p = signal.welch(x - x.mean(), fs=sampling_rate, nperseg=min(len(x), 4096))
+    f, p = f[1:], p[1:]
+    c = np.cumsum(p)
+    if c[-1] <= 0:
+        return np.nan
+    return float(f[np.searchsorted(c, c[-1] / 2)])
+
+
 @dataclass
 class CircularCorrelation:
     sampling_rate: Optional[float] = None
     band: Optional[Tuple[float, float]] = None
     window_seconds: Optional[float] = None
     absolute: bool = True  # HyPyP convention: |r| per window, then averaged (range 0..1)
+    event_column: Optional[str] = None
+    event_pattern: Optional[str] = None
+    event_window: Optional[Tuple[float, float]] = None  # seconds relative to onset, e.g. (-2, 2)
 
     name = "ccorr"
 
     def __post_init__(self):
-        if (self.band is not None or self.window_seconds is not None) and not self.sampling_rate:
-            raise ValueError("connectivity.sampling_rate is required for ccorr with a frequency_band or window_seconds")
+        if (self.band is not None or self.window_seconds is not None or self.event_column is not None) \
+                and not self.sampling_rate:
+            raise ValueError("connectivity.sampling_rate is required for ccorr with a frequency_band, "
+                             "window_seconds or event-locked windows")
         self.sos = None
         if self.band is not None:
             lo, hi = float(self.band[0]), float(self.band[1])
             if not 0 < lo < hi < self.sampling_rate / 2:
                 raise ValueError("connectivity.frequency_band must be [low, high] with 0 < low < high < Nyquist")
             self.sos = signal.butter(4, [lo, hi], btype="band", fs=self.sampling_rate, output="sos")
+        given = [self.event_column is not None, self.event_pattern is not None, self.event_window is not None]
+        if any(given) and not all(given):
+            raise ValueError("event-locked ccorr needs ccorr_event_column, ccorr_event_pattern and ccorr_event_window")
+        self.event_locked = all(given)
+        if self.event_locked:
+            if self.window_seconds is not None:
+                raise ValueError("use either connectivity.window_seconds or event-locked windows, not both")
+            re.compile(self.event_pattern)
+            a, b = (float(v) for v in self.event_window)
+            if not a < b:
+                raise ValueError("connectivity.ccorr_event_window must be [start, end] seconds with start < end")
+            self.ev_start = int(round(a * self.sampling_rate))
+            self.ev_len = int(round((b - a) * self.sampling_rate))
+            if self.ev_len < 3:
+                raise ValueError("connectivity.ccorr_event_window is shorter than 3 samples")
 
-    def _windows(self, x: np.ndarray) -> np.ndarray:
+    # -- windows
+    @property
+    def window_length_seconds(self) -> Optional[float]:
+        if self.event_locked:
+            return self.ev_len / self.sampling_rate
+        return self.window_seconds
+
+    def onsets(self, df, n: int) -> Optional[np.ndarray]:
+        """Event onsets (row indices < n) in a participant's table, or None if not event-locked."""
+        if not self.event_locked:
+            return None
+        if self.event_column not in df.columns:
+            raise ValueError(f"ccorr_event_column {self.event_column!r} not found in the table "
+                             f"(columns: {list(df.columns)[:10]}...)")
+        on = find_event_onsets(df[self.event_column].values[:n], self.event_pattern)
+        return on
+
+    def _windows(self, x: np.ndarray, onsets=None) -> np.ndarray:
+        if self.event_locked:
+            starts = [] if onsets is None else [o + self.ev_start for o in onsets]
+            segs = [x[s:s + self.ev_len] for s in starts if s >= 0 and s + self.ev_len <= len(x)]
+            return np.array(segs) if segs else np.empty((0, self.ev_len))
         if self.window_seconds is None:
             return x[None, :]
         L = int(round(self.window_seconds * self.sampling_rate))
@@ -245,13 +324,41 @@ class CircularCorrelation:
             return np.empty((0, max(L, 0)))
         return x[: nw * L].reshape(nw, L)
 
-    def prepare(self, ts: np.ndarray):
+    def window_check(self, data) -> Optional[str]:
+        """Warning text when windows are shorter than one cycle of the signal, else None.
+
+        `data`: 2-D array (samples x channels) of one participant. With a frequency band the
+        slowest period is 1 / low edge; otherwise the period at the median frequency of the
+        channels' power spectra (after any band-pass) is used."""
+        L = self.window_length_seconds
+        if L is None:
+            return None
+        if self.band is not None:
+            period, basis = 1.0 / float(self.band[0]), f"the band's low edge ({self.band[0]} Hz)"
+        else:
+            arr = np.asarray(data, dtype=float)
+            if arr.ndim == 1:
+                arr = arr[:, None]
+            fm = [spectral_median_frequency(arr[:, j], self.sampling_rate) for j in range(arr.shape[1])]
+            fm = np.nanmedian(fm) if np.any(np.isfinite(fm)) else np.nan
+            if not np.isfinite(fm) or fm <= 0:
+                return None
+            period, basis = 1.0 / fm, f"the median frequency of the signal's power ({fm:.3f} Hz)"
+        if L >= period:
+            return None
+        return (f"ccorr windows of {L:g} s are shorter than one cycle at {basis}, a period of "
+                f"{period:.1f} s. Within such windows the phase of any slow signal simply advances, "
+                f"so unrelated channels give high circular correlation. Use longer windows or a band "
+                f"whose low edge is above {1 / L:.3f} Hz, and set edge thresholds from pseudo-dyads "
+                f"or surrogates (thresholds.null_model).")
+
+    def prepare(self, ts: np.ndarray, onsets=None):
         x = np.asarray(ts, dtype=float)
         if len(x) < 3 or not np.all(np.isfinite(x)) or np.std(x) == 0:
             return x, None
         if self.sos is not None:
             x = signal.sosfiltfilt(self.sos, x)
-        seg = self._windows(x)
+        seg = self._windows(x, onsets)
         if seg.shape[0] == 0:
             return x, None
         seg = seg - seg.mean(axis=1, keepdims=True)
@@ -298,6 +405,8 @@ def make_method(cfg):
         corr = "none" if cfg is None else cfg.autocorrelation_correction
         if corr not in ("none", "effective_df"):
             raise ValueError("connectivity.autocorrelation_correction must be 'none' or 'effective_df'")
+        if cfg is not None and (cfg.window_seconds is not None or cfg.ccorr_event_column is not None):
+            raise ValueError("connectivity.window_seconds and ccorr_event_* apply to method 'ccorr' only")
         return Pearson(corr)
     if cfg.autocorrelation_correction != "none":
         raise ValueError("connectivity.autocorrelation_correction applies to method 'pearson' only")
@@ -307,9 +416,13 @@ def make_method(cfg):
     if cfg.method == "wtc":
         if not cfg.sampling_rate or band is None:
             raise ValueError("connectivity.method 'wtc' requires sampling_rate and frequency_band")
-        if cfg.window_seconds is not None:
-            raise ValueError("connectivity.window_seconds applies to method 'ccorr' only")
+        if cfg.window_seconds is not None or cfg.ccorr_event_column is not None:
+            raise ValueError("connectivity.window_seconds and ccorr_event_* apply to method 'ccorr' only")
         return WaveletCoherence(float(cfg.sampling_rate), band)
     if cfg.method == "ccorr":
-        return CircularCorrelation(cfg.sampling_rate, band, cfg.window_seconds, bool(cfg.ccorr_absolute))
+        ev_win = tuple(cfg.ccorr_event_window) if cfg.ccorr_event_window is not None else None
+        if ev_win is not None and len(ev_win) != 2:
+            raise ValueError("connectivity.ccorr_event_window must be [start, end] seconds")
+        return CircularCorrelation(cfg.sampling_rate, band, cfg.window_seconds, bool(cfg.ccorr_absolute),
+                                   cfg.ccorr_event_column, cfg.ccorr_event_pattern, ev_win)
     raise ValueError(f"Unknown connectivity.method: {cfg.method!r} (use 'pearson', 'wtc' or 'ccorr')")

@@ -54,6 +54,7 @@ class RunSummary:
     nan_file_details: List[Dict[str, Any]] = field(default_factory=list)
     constant_channel_details: List[Dict[str, Any]] = field(default_factory=list)
     skipped_session_details: List[Dict[str, Any]] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
 
     def finish(self) -> None:
         self.end_time = time.perf_counter()
@@ -146,4 +147,8 @@ class RunSummary:
             lines.append("Skipped sessions:")
             for d in self.skipped_session_details:
                 lines.append(f"  - {d['session']}: {d['reason']}")
+        if self.warnings:
+            lines.append("Warnings:")
+            for w in self.warnings:
+                lines.append(f"  - {w}")
         return "\n".join(lines)

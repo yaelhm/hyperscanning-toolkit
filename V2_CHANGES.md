@@ -1,4 +1,4 @@
-# Hyperscanning Toolkit 2.0.0: selectable connectivity measure
+# Hyperscanning Toolkit 2.x: selectable connectivity measure
 
 Version 2.0.0 adds a choice of how each channel pair's coupling is computed: Pearson
 (optionally autocorrelation-corrected), wavelet transform coherence (WTC) or circular
@@ -9,7 +9,53 @@ It lives on its own branch, `v2`, built from `master` (1.0.0); `master` is uncha
 validation of 2.0.0 on the Chen et al. (2025) data is on the `validation/chen2025` branch
 (`examples/chen2025/run_toolkit_v2.py` and `analysis/v2_*.py`); results are summarised below.
 
-## What changed relative to 1.0.0
+## 2.1.0: safeguards for measures without a p-value
+
+The validation showed that circular correlation (CCorr) in short windows is high even for people
+who never interacted, so its edges mean little without a null distribution. Version 2.1.0 adds:
+
+| File | Change |
+|---|---|
+| `hyperscanning_toolkit/null_models.py` | **new**: per-edge thresholds for inter-brain edges from **pseudo-dyads** (participant 1 of one session with participant 2 of another session in the same group) or **circular-shift surrogates** (participant 2 shifted in time) |
+| `hyperscanning_toolkit/config.py` | `thresholds.null_model`, `null_pair_level`, `null_percentile`, `null_n_surrogates`, `null_seed`, `null_min_shift`; `connectivity.ccorr_event_column`, `ccorr_event_pattern`, `ccorr_event_window` |
+| `hyperscanning_toolkit/methods.py` | CCorr windows **locked to events** (one window per marker onset, k-th paired with k-th); `window_check()` **warns** when windows are shorter than one cycle at the band's low edge or, without a band, at the median frequency of the signal's power |
+| `hyperscanning_toolkit/connectivity.py` | optional per-edge null thresholds; `null_threshold` column in the edge table when used |
+| `hyperscanning_toolkit/pipeline.py` | loads all sessions first, computes pseudo-dyad thresholds per group (`null_thresholds/<group>/null_thresholds.csv`) or surrogate thresholds per session (in the graph folder); runs the window check once |
+| `hyperscanning_toolkit/run_summary.py`, `metadata.py` | warnings in the run summary and in every `run_metadata.json`; all threshold settings recorded |
+| `tests/test_ccorr_safeguards.py` | **new**: 14 tests |
+| `README.md`, `CITATION.cff`, `_version.py` | documentation; version `2.1.0` |
+
+```yaml
+thresholds:
+  r_threshold: 0.0
+  null_model: pseudo_dyads      # "none" (default) | "pseudo_dyads" | "circular_shift"
+  null_pair_level: dyad         # the discovery level that identifies the dyad
+  null_percentile: 95
+  null_n_surrogates: 282        # pseudo-dyads per group, or shifts per session
+  null_seed: 20251208
+connectivity:
+  method: ccorr
+  sampling_rate: 7.8125
+  ccorr_event_column: marker    # instead of window_seconds: windows locked to events
+  ccorr_event_pattern: "22"
+  ccorr_event_window: [-2, 2]
+```
+
+Checks for 2.1.0:
+- All 27 tests pass, including the 13 of 2.0.0 and the unchanged end-to-end test of 1.0.0.
+  With the default settings the output is still identical to 1.0.0 (no extra columns or files).
+- Event-locked CCorr equals a window-by-window computation to within 1e-12, and windows that
+  run past the end of the table are dropped.
+- On simulated data where everyone follows the same task signal and only real partners share
+  a second signal, pseudo-dyad thresholds keep the partner edge in at least 5 of 6 dyads and
+  the shared-task edge in at most 2. Circular-shift thresholds keep the partner edge and drop
+  independent channels. Thresholds are identical on re-runs with the same seed.
+- On the Chen et al. data (four task segments, 47 dyads, CCorr in consecutive 4-s windows,
+  282 pseudo-dyads per segment, 95th percentile), the run printed the short-window warning
+  (median frequency 0.021 Hz, a 47-s cycle) and kept 6.8% of real inter-brain edges, against
+  6.9% in the separate pseudo-dyad analysis of the 2.0.0 validation. Run time 6 minutes.
+
+## What changed in 2.0.0 relative to 1.0.0
 
 | File | Change |
 |---|---|
@@ -39,7 +85,7 @@ connectivity:            # optional; omitted = Pearson exactly as in 1.0.0
 
 ## Checks
 
-- All 13 tests pass, including the unchanged end-to-end test of 1.0.0.
+- All 13 tests of 2.0.0 pass, including the unchanged end-to-end test of 1.0.0.
 - **Pearson (default):** identical to toolkit 1.0.0 on real data. For Chen et al. dyad 1003,
   notouch_neg and touch_neg, all 400 inter-brain edges match: r, p and kept/not kept.
 - **Effective df:** matches the direct formula, and keeps false positives near 5% on independent
@@ -51,15 +97,15 @@ connectivity:            # optional; omitted = Pearson exactly as in 1.0.0
 
 ## Things to know before using WTC or CCorr
 
-- Neither gives a p-value. Edges are kept when the value exceeds `r_threshold`, which should come
-  from pseudo-dyads or surrogates (`all_tested_edges.csv` keeps every value).
+- Neither gives a p-value. Use `thresholds.null_model` (2.1.0) so that each inter-brain edge is
+  judged against pseudo-dyads or surrogates rather than a fixed `r_threshold`.
 - HyPyP's CCorr takes the **absolute value** per epoch before averaging. `ccorr_absolute: true`
   (default) matches that; `false` averages the signed value.
 - In windows shorter than one cycle of the signal, CCorr is high for **unrelated** slow signals,
   because the phase of any slow signal simply advances within the window. 4-s windows of fNIRS
-  are such windows. A test documents this. Compare against pseudo-dyads.
-- CCorr windows are consecutive. For event-locked epochs (e.g. 4 s around stimulus onset), cut
-  the epochs into the input tables first.
+  are such windows. A test documents this, and from 2.1.0 the toolkit warns about it.
+- CCorr windows are consecutive by default; from 2.1.0 they can be locked to events
+  (`ccorr_event_column`, `ccorr_event_pattern`, `ccorr_event_window`).
 - WTC is the slow measure: about 0.03–0.15 s per channel pair for a few thousand samples, so
   0.5–2 minutes per session of two 20-channel participants. Run large datasets in parallel by
   splitting `session_glob`.

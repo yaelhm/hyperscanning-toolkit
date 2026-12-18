@@ -111,10 +111,8 @@ def build_graph_run_metadata(
         "channels": channels_by_participant,
         "connectivity_method": method_label(getattr(cfg, "connectivity", None)),
         "connectivity_parameters": asdict(cfg.connectivity) if getattr(cfg, "connectivity", None) is not None else None,
-        "threshold_parameters": {
-            "p_threshold": cfg.thresholds.p_threshold,
-            "r_threshold": cfg.thresholds.r_threshold,
-        },
+        "threshold_parameters": asdict(cfg.thresholds),
+        "warnings": run_context.get("warnings", []),
         "channel_selection": {
             "mode": cfg.channels.mode,
             "pattern": cfg.channels.pattern,

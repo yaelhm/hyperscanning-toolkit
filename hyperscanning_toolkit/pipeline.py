@@ -40,6 +40,7 @@ from .graphs import (
 )
 from .io_utils import load_table
 from .methods import make_method
+from .null_models import circular_shift_thresholds, pseudo_dyad_thresholds, validate_null_config
 from .metadata import build_graph_run_metadata, get_environment_info, get_run_context, write_run_metadata
 from .run_summary import RunSummary
 
@@ -182,9 +183,16 @@ def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_
 
 def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str, s2: str, df1: pd.DataFrame, df2: pd.DataFrame, channels1, channels2,
                              summary: Optional[RunSummary] = None, run_context: Optional[dict] = None,
-                             environment_info: Optional[dict] = None) -> Optional[dict]:
+                             environment_info: Optional[dict] = None,
+                             null_thresholds: Optional[dict] = None) -> Optional[dict]:
     label1, label2 = f"S{s1}", f"S{s2}"
-    edge_table, significant_edges = compute_interbrain_connectivity(df1, df2, channels1, channels2, label1, label2, cfg.thresholds, cfg.connectivity)
+    null_table = None
+    if cfg.thresholds.null_model == "circular_shift":
+        null_thresholds, null_table = circular_shift_thresholds(
+            make_method(cfg.connectivity), df1, df2, channels1, channels2, cfg.thresholds,
+            tuple(levels.values()) + (s1, s2))
+    edge_table, significant_edges = compute_interbrain_connectivity(df1, df2, channels1, channels2, label1, label2, cfg.thresholds, cfg.connectivity,
+                                                                    null_thresholds=null_thresholds)
 
     if summary is not None:
         n_expected = len(channels1) * len(channels2)
@@ -209,6 +217,8 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
     significant_edges[["source", "target", "weight", "raw_r", "p_value"]].to_csv(out_dir / "edge_table.csv", index=False)
     pd.DataFrame([metrics]).to_csv(out_dir / "graph_metrics.csv", index=False)
     node_metrics.to_csv(out_dir / "node_metrics.csv", index=False)
+    if null_table is not None:
+        null_table.to_csv(out_dir / "null_thresholds.csv", index=False)
 
     viz_path = out_dir / "graph.png"
     visualize_bipartite_graph(
@@ -231,7 +241,8 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
 
 def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict[str, pd.DataFrame]:
     """Build inter-brain (pairwise) and intra-brain graphs from the cleaned epoch files."""
-    make_method(cfg.connectivity)  # validate the connectivity settings before any work
+    method = make_method(cfg.connectivity)  # validate the connectivity settings before any work
+    validate_null_config(cfg.thresholds, cfg.discovery.level_names)
     groups = _group_cleaned_files(cfg)
     if not groups:
         print(f"No cleaned files found under {Path(cfg.output_dir) / 'cleaned_epochs'}. Run 'extract' first.")
@@ -239,11 +250,13 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
 
     # Computed once per run (not per-graph) and stamped into every graph's run_metadata.json.
     run_context = get_run_context()
+    run_context["warnings"] = []
     environment_info = get_environment_info()
 
     inter_summaries = []
     intra_summaries = []
 
+    loaded = []
     for key, group in groups.items():
         levels = group["levels"]
         label = "/".join(levels.values())
@@ -276,6 +289,46 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
             continue
         if summary is not None:
             summary.n_processed_sessions += 1
+        loaded.append({"levels": levels, "dfs": dfs, "channels": channels_map})
+
+    # Safeguard: circular correlation in windows shorter than one cycle of the signal (checked
+    # once, on the first participant table).
+    if loaded and hasattr(method, "window_check"):
+        first = loaded[0]
+        sid = sorted(first["dfs"])[0]
+        msg = method.window_check(first["dfs"][sid][first["channels"][sid]].to_numpy())
+        if msg:
+            print(f"  WARNING: {msg}")
+            run_context["warnings"].append(msg)
+            if summary is not None:
+                summary.warnings.append(msg)
+        if getattr(method, "event_locked", False):
+            n_on = len(method.onsets(first["dfs"][sid], len(first["dfs"][sid])))
+            print(f"  Event-locked ccorr: {n_on} onset(s) of {method.event_pattern!r} in "
+                  f"{'/'.join(first['levels'].values())}/subject_{sid}")
+            if n_on == 0:
+                msg = (f"no onsets of {method.event_pattern!r} found in column {method.event_column!r} of "
+                       f"{'/'.join(first['levels'].values())}/subject_{sid}; ccorr values will be NaN")
+                print(f"  WARNING: {msg}")
+                run_context["warnings"].append(msg)
+                if summary is not None:
+                    summary.warnings.append(msg)
+
+    pseudo = {}
+    if cfg.thresholds.null_model == "pseudo_dyads":
+        pseudo = pseudo_dyad_thresholds(method, loaded, cfg.thresholds)
+        for gkey, (_, table, n_pairs) in pseudo.items():
+            d = Path(cfg.output_dir) / "null_thresholds" / Path(*gkey) if gkey else Path(cfg.output_dir) / "null_thresholds"
+            d.mkdir(parents=True, exist_ok=True)
+            table.to_csv(d / "null_thresholds.csv", index=False)
+            print(f"  Null thresholds for {'/'.join(gkey) or '(all)'}: {n_pairs} pseudo-dyads")
+
+    for s in loaded:
+        levels, dfs, channels_map = s["levels"], s["dfs"], s["channels"]
+        null_thr = None
+        if cfg.thresholds.null_model == "pseudo_dyads":
+            gkey = tuple(v for k, v in levels.items() if k != cfg.thresholds.null_pair_level)
+            null_thr = pseudo.get(gkey, ({}, None, 0))[0]
 
         for subject_id, df in dfs.items():
             channels = channels_map[subject_id]
@@ -289,7 +342,8 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
         subject_ids = sorted(dfs.keys())
         for s1, s2 in combinations(subject_ids, 2):
             graph_summary = _build_interbrain_graph(cfg, levels, s1, s2, dfs[s1], dfs[s2], channels_map[s1], channels_map[s2],
-                                                      summary=summary, run_context=run_context, environment_info=environment_info)
+                                                      summary=summary, run_context=run_context, environment_info=environment_info,
+                                                      null_thresholds=null_thr)
             if graph_summary:
                 inter_summaries.append(graph_summary)
 

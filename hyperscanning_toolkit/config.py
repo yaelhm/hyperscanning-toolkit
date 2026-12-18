@@ -83,8 +83,34 @@ class DiscoveryConfig:
 
 @dataclass
 class ThresholdConfig:
+    """Edge thresholds.
+
+    p_threshold, r_threshold: an edge is kept when value > r_threshold (and, for Pearson,
+    p < p_threshold).
+
+    null_model (v2.1): an extra, per-edge threshold for inter-brain edges taken from a null
+    distribution, needed for measures without a p-value (WTC, CCorr):
+        "none"          - no null threshold (default).
+        "pseudo_dyads"  - participant 1 of one session paired with participant 2 of another
+                          session that has the same values of every level except
+                          `null_pair_level` (e.g. same condition, different dyad).
+        "circular_shift"- participant 2's channels circularly shifted in time by a random
+                          offset (between null_min_shift and 1 - null_min_shift of the length),
+                          within the same session. Event markers are not shifted.
+    An inter-brain edge is then kept only if its value also exceeds the `null_percentile`
+    percentile of the same channel pair's null values. Intra-brain edges are not affected.
+    null_n_surrogates: pseudo-dyads per group (sampled without replacement from all possible
+    pairs if there are more), or shifts per session. null_seed fixes the random draws.
+    """
+
     p_threshold: float = 0.05
     r_threshold: float = 0.0
+    null_model: str = "none"
+    null_percentile: float = 95.0
+    null_n_surrogates: int = 200
+    null_pair_level: Optional[str] = None
+    null_seed: int = 0
+    null_min_shift: float = 0.1
 
 
 @dataclass
@@ -105,9 +131,17 @@ class ConnectivityConfig:
     window_seconds:             "ccorr" only: non-overlapping window length (e.g. 4).
     ccorr_absolute:             "ccorr" only: True (default, as HyPyP) averages |r| over windows
                                 (0..1); False averages the signed r (-1..1).
+    ccorr_event_column,         "ccorr" only (v2.1): windows locked to events instead of
+    ccorr_event_pattern,        consecutive windows. One window per onset of a marker in
+    ccorr_event_window:         `ccorr_event_column` that fully matches the regex
+                                `ccorr_event_pattern`, spanning `ccorr_event_window` = [start, end]
+                                seconds around it (e.g. [-2, 2]). The k-th window of one
+                                participant is paired with the k-th window of the other. Exclude
+                                the marker column from the channels.
 
     Edge thresholds: for "pearson" an edge is kept when p < p_threshold and r > r_threshold.
-    "wtc" and "ccorr" have no p-value, so an edge is kept when its value > r_threshold.
+    "wtc" and "ccorr" have no p-value, so an edge is kept when its value > r_threshold; use
+    thresholds.null_model to set it from pseudo-dyads or surrogates.
     """
 
     method: str = "pearson"
@@ -116,6 +150,9 @@ class ConnectivityConfig:
     frequency_band: Optional[List[float]] = None
     window_seconds: Optional[float] = None
     ccorr_absolute: bool = True
+    ccorr_event_column: Optional[str] = None
+    ccorr_event_pattern: Optional[str] = None
+    ccorr_event_window: Optional[List[float]] = None
 
 
 @dataclass

@@ -1,8 +1,10 @@
 # Hyperscanning Toolkit
 
-**Version 2.0.0** — adds a choice of connectivity measure:
+**Version 2.1.0** — version 2.0 added a choice of connectivity measure:
 Pearson (as in 1.0.0, optionally with an autocorrelation correction), wavelet transform
-coherence (WTC) or circular correlation (CCorr). With the default settings the output is
+coherence (WTC) or circular correlation (CCorr). Version 2.1 adds safeguards for measures
+without a p-value: per-edge thresholds from pseudo-dyads or surrogates, CCorr windows locked to
+events, and a warning when CCorr windows are too short. With the default settings the output is
 identical to version 1.0.0. See [Connectivity measures](#connectivity-measures)
 and `V2_CHANGES.md`.
 
@@ -91,6 +93,11 @@ discovery:
 thresholds:
   p_threshold: 0.05
   r_threshold: 0.0
+  # null_model: none                   # "none" | "pseudo_dyads" | "circular_shift" (inter-brain edges)
+  # null_pair_level: dyad              # pseudo_dyads: the level that identifies the dyad
+  # null_percentile: 95                # edge kept above this percentile of its null values
+  # null_n_surrogates: 200             # pseudo-dyads per group, or shifts per session
+  # null_seed: 0
 
 connectivity:            # optional; omitted = Pearson exactly as in 1.0.0
   method: pearson        # "pearson" | "wtc" | "ccorr"
@@ -99,6 +106,9 @@ connectivity:            # optional; omitted = Pearson exactly as in 1.0.0
   # frequency_band: [0.02, 0.1]        # wtc: band averaged over; ccorr: optional band-pass
   # window_seconds: 4                  # ccorr only
   # ccorr_absolute: true               # ccorr only; true = |r| per window, as HyPyP
+  # ccorr_event_column: marker         # ccorr only: windows locked to events in this column
+  # ccorr_event_pattern: "22"          #   marker values (regex) whose onsets start a window
+  # ccorr_event_window: [-2, 2]        #   seconds around each onset
 
 output_dir: outputs
 ```
@@ -110,32 +120,52 @@ output_dir: outputs
 | `pearson` (default) | Pearson's r | yes | p < `p_threshold` and r > `r_threshold` | none |
 | `pearson` + `autocorrelation_correction: effective_df` | Pearson's r | yes, from an effective sample size (Bartlett; Pyper & Peterman), column `n_eff` | as above | none |
 | `wtc` | wavelet transform coherence (Morlet ω0 = 6; Torrence & Compo 1998, Grinsted et al. 2004), mean over `frequency_band` and over time inside the cone of influence; 0..1 | no | value > `r_threshold` | `sampling_rate`, `frequency_band` |
-| `ccorr` | circular correlation of instantaneous (Hilbert) phase, as in HyPyP; per `window_seconds` window and averaged; 0..1 with `ccorr_absolute: true` | no | value > `r_threshold` | `sampling_rate` if a band or windows are set |
+| `ccorr` | circular correlation of instantaneous (Hilbert) phase, as in HyPyP; per `window_seconds` window, or per event-locked window, and averaged; 0..1 with `ccorr_absolute: true` | no | value > `r_threshold` | `sampling_rate` if a band or windows are set |
+
+With `thresholds.null_model` set, an inter-brain edge must also exceed its own null threshold
+(see [Thresholds from pseudo-dyads or surrogates](#thresholds-from-pseudo-dyads-or-surrogates)).
 
 Notes:
 - `raw_r` in the edge tables holds the value of whichever measure was used; `run_metadata.json`
   records `connectivity_method` and all `connectivity_parameters`.
-- WTC and CCorr have no analytic p-value, so `r_threshold` is the only edge rule. Choose it
-  from a null distribution (pseudo-dyads or surrogates) rather than a fixed number:
-  `all_tested_edges.csv` keeps every value for that purpose.
+- WTC and CCorr have no analytic p-value. Set `thresholds.null_model` so that each inter-brain
+  edge is judged against a null distribution, rather than relying on a fixed `r_threshold`.
 - CCorr in short windows is high even for unrelated slow signals: within a window shorter than
   one cycle, the phase of any slow signal simply advances, so independent signals correlate.
-  HyPyP also takes |r| per window. Compare against pseudo-dyads.
-- CCorr windows are consecutive fixed-length windows of each table. For event-locked epochs
-  (e.g. 4 s around stimulus onset), cut the epochs into the input tables first.
+  HyPyP also takes |r| per window. The toolkit prints a warning, repeats it in the run summary
+  and writes it to every `run_metadata.json` (`warnings`) when the windows are shorter than one
+  cycle at the band's low edge or, without a band, at the median frequency of the signal's power.
+- CCorr windows are consecutive fixed-length windows by default. For windows locked to events
+  (e.g. 4 s around picture onset), set `ccorr_event_column`, `ccorr_event_pattern` and
+  `ccorr_event_window`: one window starts at each onset of a matching marker (a marker held over
+  several rows counts once), and the k-th window of one participant is paired with the k-th of
+  the other. Windows that would run past the table's ends are dropped; `n_windows` records how
+  many were used. Exclude the marker column from the channels (e.g. `channels.exclude`).
 - `wtc` and `ccorr` treat a channel with any missing value as unusable (value NaN), as
   Pearson does.
 - Segments that join separate pieces of recording end to end: WTC and CCorr windows can span
   the joins. Prefer one table per continuous piece where the design allows it.
 
-### Setting a threshold for WTC and CCorr from pseudo-dyads
+### Thresholds from pseudo-dyads or surrogates
 
-Run the toolkit twice with the same settings and `r_threshold: 0.0`: once on the real dyads and
-once on pseudo-dyads (participant A of one dyad with participant B of another). Then keep an
-edge of a real dyad when its value exceeds, for example, the 95th percentile of the same edge
-over the pseudo-dyads, read from each graph's `all_tested_edges.csv` (column `raw_r`). The
-Chen et al. (2025) validation on the `validation/chen2025` branch does this in
-`examples/chen2025/analysis/v2_methods_tests.py`.
+`thresholds.null_model` gives every inter-brain edge its own threshold, the `null_percentile`
+percentile of the same channel pair's values in a null distribution:
+
+- `pseudo_dyads`: participant 1 of one session is paired with participant 2 of another session
+  that has the same values of every level except `null_pair_level` (e.g. the same condition,
+  another dyad). Pseudo-dyads keep each person's signal, the task timeline and the responses to
+  shared events, and remove only the partner, so they are the right control when partners do
+  the same task at the same time. Up to `null_n_surrogates` pseudo-dyads are drawn per group;
+  thresholds are written to `null_thresholds/<group>/null_thresholds.csv`.
+- `circular_shift`: participant 2's channels are shifted in time by a random offset (between
+  `null_min_shift` and 1 − `null_min_shift` of the length), `null_n_surrogates` times per
+  session. This keeps each signal's spectrum and autocorrelation but also removes alignment to
+  shared events, so it does not control for a shared task. Thresholds are written to the graph's
+  folder (`null_thresholds.csv`).
+
+The edge table then has a `null_threshold` column. Intra-brain edges are not affected. Draws
+depend only on `null_seed` and the group or session, so re-runs give the same thresholds. A null
+pair runs the same computation as a real one, so WTC with many surrogates is slow.
 
 ### Run time
 
@@ -200,6 +230,7 @@ hyperscanning_toolkit/
 ├── epoching.py           # epoch-extraction strategies
 ├── connectivity.py       # pairwise connectivity tables + thresholding
 ├── methods.py            # connectivity measures: pearson (+ effective df), wtc, ccorr
+├── null_models.py        # per-edge null thresholds: pseudo-dyads, circular-shift surrogates
 ├── graphs.py              # graph construction, metrics, visualization
 ├── diagnostics.py         # constant-channel / all-NaN-file detection (reporting only, no math change)
 ├── run_summary.py         # aggregate run counters + human-readable summary
@@ -216,7 +247,9 @@ python -m pytest tests/
 
 `tests/test_connectivity_methods.py` checks each measure (Pearson against scipy, the
 effective-df formula, CCorr against HyPyP, WTC on synthetic coupled signals) and runs the
-pipeline once per measure. `tests/test_pipeline.py` runs the full pipeline against a synthetic dataset
+pipeline once per measure. `tests/test_ccorr_safeguards.py` checks the short-window warning,
+event-locked windows against a window-by-window computation, and that pseudo-dyad thresholds keep
+partner-specific coupling but not coupling from a shared task. `tests/test_pipeline.py` runs the full pipeline against a synthetic dataset
 with made-up column names and epoch markers, to confirm the toolkit isn't
 secretly fNIRS-specific.
 
@@ -228,9 +261,12 @@ effective-df correction, wavelet transform coherence, circular correlation),
 inter/intra-brain graph construction with node/graph metrics
 and visualization, CLI.
 
-Planned: further connectivity measures (e.g. mutual information); circular
-correlation in event-locked windows; built-in pseudo-dyad and surrogate
-thresholds for measures without a p-value; graph measures normalised by valid
+Implemented in 2.1: per-edge null thresholds from pseudo-dyads or circular-shift
+surrogates; event-locked windows for circular correlation; a warning for circular
+correlation in windows shorter than one cycle of the signal.
+
+Planned: further connectivity measures (e.g. mutual information); the combined
+two-brain graph and its module measures; graph measures normalised by valid
 channels; N-participant hyperbrain graphs (currently pairwise-only); statistical
 group comparisons.
 
@@ -246,7 +282,7 @@ https://doi.org/10.64898/2026.08.25.746918
 If you would also like to cite the software directly, please use the metadata
 provided in [`CITATION.cff`](CITATION.cff):
 
-Moshe, Y. H. (2026). *Hyperscanning Toolkit* (Version 2.0.0) [Computer software].
+Moshe, Y. H. (2026). *Hyperscanning Toolkit* (Version 2.1.0) [Computer software].
 https://github.com/yaelhm/hyperscanning-toolkit
 
 ## Development and attribution
