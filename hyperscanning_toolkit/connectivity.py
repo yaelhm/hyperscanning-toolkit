@@ -32,6 +32,46 @@ import pandas as pd
 from .config import ConnectivityConfig, ThresholdConfig
 from .methods import make_method
 
+FISHER_Z_METHODS = ("pearson", "ccorr")
+_MAX_ABS_R = 1.0 - 1e-12
+
+
+def fisher_z(values) -> np.ndarray:
+    """arctanh, with |value| capped just below 1 so that identical channels stay finite."""
+    return np.arctanh(np.clip(np.asarray(values, dtype=float), -_MAX_ABS_R, _MAX_ABS_R))
+
+
+def validate_edge_config(t: ThresholdConfig, method_name: str) -> None:
+    if t.edge_rule not in ("significance", "density"):
+        raise ValueError(f"thresholds.edge_rule must be 'significance' or 'density', not {t.edge_rule!r}")
+    if t.edge_rule == "density":
+        if t.density is None or not 0 < float(t.density) <= 1:
+            raise ValueError("thresholds.edge_rule 'density' needs thresholds.density, above 0 and at most 1 "
+                             "(e.g. 0.2 for the strongest 20% of edges)")
+        if t.null_model != "none":
+            raise ValueError("thresholds.edge_rule 'density' cannot be combined with thresholds.null_model")
+    elif t.density is not None:
+        raise ValueError("thresholds.density is set but thresholds.edge_rule is 'significance'; "
+                         "set edge_rule: density to use it")
+    if t.edge_weight not in ("value", "fisher_z"):
+        raise ValueError(f"thresholds.edge_weight must be 'value' or 'fisher_z', not {t.edge_weight!r}")
+    if t.edge_weight == "fisher_z" and method_name not in FISHER_Z_METHODS:
+        raise ValueError(f"thresholds.edge_weight 'fisher_z' is for correlations, not for method {method_name!r}")
+
+
+def density_target(edge_table: pd.DataFrame, density: float) -> int:
+    """Number of edges that `density` asks for, out of the pairs with a finite value."""
+    return int(round(float(density) * int(np.isfinite(edge_table["raw_r"].astype(float)).sum())))
+
+
+def _strongest_positive(edge_table: pd.DataFrame, density: float) -> pd.Series:
+    r = edge_table["raw_r"].astype(float)
+    order = r[np.isfinite(r) & (r > 0)].sort_values(ascending=False, kind="mergesort").index
+    keep = pd.Series(False, index=edge_table.index)
+    keep.loc[order[:density_target(edge_table, density)]] = True
+    return keep
+
+
 EDGE_COLUMNS = ["source", "target", "weight", "raw_r", "p_value", "significant"]
 
 
@@ -43,8 +83,11 @@ def _finalize_edge_table(all_edges: list, thresholds: ThresholdConfig, uses_p: b
         return empty, empty.copy()
 
     edge_table = pd.DataFrame(all_edges)
-    keep = edge_table["raw_r"] > thresholds.r_threshold
-    if uses_p:
+    if thresholds.edge_rule == "density":
+        keep = _strongest_positive(edge_table, thresholds.density)
+    else:
+        keep = edge_table["raw_r"] > thresholds.r_threshold
+    if uses_p and thresholds.edge_rule != "density":
         keep &= edge_table["p_value"] < thresholds.p_threshold
     if null_thresholds is not None:
         # per-edge threshold from the null distribution; no null value -> edge not kept
@@ -54,6 +97,8 @@ def _finalize_edge_table(all_edges: list, thresholds: ThresholdConfig, uses_p: b
     edge_table = edge_table.drop(columns=[c for c in ("_ch1", "_ch2") if c in edge_table.columns])
     edge_table["significant"] = keep
     edge_table["weight"] = edge_table["raw_r"].where(edge_table["significant"], other=0.0)
+    if thresholds.edge_weight == "fisher_z":
+        edge_table["weight"] = fisher_z(edge_table["weight"])
     extra = [c for c in edge_table.columns if c not in EDGE_COLUMNS]
     edge_table = edge_table[EDGE_COLUMNS + extra]
     significant_edges = edge_table[edge_table["significant"]].copy()

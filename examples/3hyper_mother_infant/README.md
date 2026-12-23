@@ -68,3 +68,28 @@ python -m hyperscanning_toolkit --config config.yaml run
 Swap the channel `pattern` to `^HbR_CH\d+$` to re-run the same reshaped CSVs
 against HbR instead of HbO — no need to re-run the adapter.
 
+## 3. AQ and inter-brain node strength: random dyads and alternative thresholds
+
+```bash
+python aq_threshold_analysis.py --config config.yaml --participants participants.csv --output ../../outputs/aq_thresholds
+```
+
+`participants.csv` has one row per dyad with the columns `dyad`, `AQ`, `infant_age` and
+`infant_sex` (0/1). It holds personal data: keep it out of the repository. Add
+`--roi-map rois.csv` (columns `channel`, `roi`) to average channels within ROI.
+
+The script runs the original threshold, Fisher z weights, the autocorrelation-corrected
+threshold, densities of 10-50% and "all edges", then compares the AQ slope in real pairs with
+1,000 random one-to-one re-pairings of mothers and infants.
+
+| Output | Content |
+|---|---|
+| `aq_slopes.csv` | AQ slope per node and condition, 95% CI, random-dyad range, `p_real_vs_random` and its BH-corrected value; `pct_zero` = share of dyads whose node strength is 0 |
+| `aq_condition_interaction.csv` | AQ x Condition test |
+| `real_vs_random_level.csv` | mean node strength, real vs random |
+| `edges_kept.csv` | percentage of edges kept per graph and condition |
+| `intra_node_strength.csv` | intra-brain node strengths of every run, for the intra-brain models |
+
+Mother-side and infant-side nodes are reported separately, and the BH correction covers all
+nodes and conditions of one side within one specification. The confidence intervals are Wald
+intervals; use the R (lmerTest) model for the tables of the paper.

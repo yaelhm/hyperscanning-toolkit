@@ -251,6 +251,22 @@ def visualize_intrabrain_graph(
     print(f"    Saved graph visualization: {output_path.name}")
 
 
+def all_edges_strength(edge_table: pd.DataFrame, nodes: List[str]) -> pd.DataFrame:
+    """v2.3: node strength without edge selection. For each node, the number, sum and mean of the
+    Fisher z values of all its tested edges with a finite value, negative ones included."""
+    from .connectivity import fisher_z
+    r = edge_table["raw_r"].astype(float).to_numpy()
+    ok = np.isfinite(r)
+    z = fisher_z(r[ok])
+    long = pd.DataFrame({"node": np.concatenate([edge_table["source"].to_numpy()[ok],
+                                                 edge_table["target"].to_numpy()[ok]]),
+                         "z": np.concatenate([z, z])})
+    g = long.groupby("node")["z"].agg(["size", "sum", "mean"]).reindex(nodes)
+    return pd.DataFrame({"node": nodes, "n_all_edges": g["size"].fillna(0).astype(int).to_numpy(),
+                         "strength_all_edges_z": g["sum"].to_numpy(),
+                         "mean_all_edges_z": g["mean"].to_numpy()})
+
+
 # ---------------------------------------------------------------------------------------------
 # v2.2: density over valid channel pairs, and the combined two-brain ("hyper-brain") graph
 # ---------------------------------------------------------------------------------------------

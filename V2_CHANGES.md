@@ -9,6 +9,29 @@ It lives on its own branch, `v2`, built from `master` (1.0.0); `master` is uncha
 validation of 2.0.0 on the Chen et al. (2025) data is on the `validation/chen2025` branch
 (`examples/chen2025/run_toolkit_v2.py` and `analysis/v2_*.py`); results are summarised below.
 
+## 2.3.0: threshold sensitivity and pseudo-dyad graphs
+
+| File | Change |
+|---|---|
+| `hyperscanning_toolkit/pseudo_dyads.py` | **new**: inter-brain edges and node strengths of real pairs and pseudo-dyads, computed by one function with one set of settings; `graphs/pseudo_dyads/pair_summary.csv`, `node_metrics.csv` |
+| `hyperscanning_toolkit/connectivity.py` | `thresholds.edge_rule: density` (strongest positive edges of each graph), `thresholds.edge_weight: fisher_z`; checks of these settings |
+| `hyperscanning_toolkit/graphs.py` | `all_edges_strength`: node strength over all tested edges, with no selection |
+| `hyperscanning_toolkit/config.py` | `thresholds.edge_rule`, `density`, `edge_weight`; `graphs.all_edges_strength`, `pseudo_dyads`, `pseudo_pair_level`, `pseudo_max_pairs`, `pseudo_seed` |
+| `hyperscanning_toolkit/pipeline.py` | uses the above; warns when a graph has fewer positive edges than the density asks for |
+| `examples/3hyper_mother_infant/aq_threshold_analysis.py` | **new** study script: AQ and node strength in real vs randomly re-paired dyads, for each edge specification |
+| `tests/test_thresholds_and_pseudo_dyads.py` | **new**: 26 tests |
+
+All options are off by default, and the output is then that of 2.2.0.
+
+Checks on simulated data (no real mother-infant data was used):
+- In 200 simulated studies in which the AQ effect did not depend on who was paired with whom, the
+  re-pairing test gave p <= .05 in 7%, 2% and 3.5% of them (three conditions, 99 re-pairings).
+- An AQ effect on a signal shared only by real partners was found in the right condition
+  (p = .01, 199 re-pairings). An AQ effect on a task signal shared by everyone was significant in the ordinary
+  mixed model (p < .001) but not against random dyads (p = .17).
+- At a fixed density of 20% the first effect was missed (p = .21), as expected for a rule that
+  removes differences in the amount of coupling.
+
 ## 2.2.0: combined two-brain graph
 
 Graphs of one brain, or only of the links between two, cannot show whether the two brains form

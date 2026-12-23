@@ -23,4 +23,4 @@ Bump this one string for every release; pyproject.toml reads it dynamically
 updated in two places.
 """
 
-__version__ = "2.2.0"  # v2: selectable connectivity measure (pearson / wtc / ccorr); 2.1: ccorr safeguards; 2.2: combined two-brain graph
+__version__ = "2.3.0"  # v2: selectable connectivity measure (pearson / wtc / ccorr); 2.1: ccorr safeguards; 2.2: combined two-brain graph; 2.3: density threshold, Fisher z, pseudo-dyad graphs

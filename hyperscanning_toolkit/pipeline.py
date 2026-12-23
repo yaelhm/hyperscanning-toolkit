@@ -26,11 +26,18 @@ import pandas as pd
 
 from .channels import select_channels
 from .config import ToolkitConfig
-from .connectivity import compute_interbrain_connectivity, compute_intrabrain_connectivity
+from .connectivity import (
+    FISHER_Z_METHODS,
+    compute_interbrain_connectivity,
+    compute_intrabrain_connectivity,
+    density_target,
+    validate_edge_config,
+)
 from .diagnostics import count_failed_pairs, scan_channel_quality
 from .discovery import CLEANED_SUFFIX, cleaned_filename, discover_sessions, parse_cleaned_filename
 from .epoching import extract_epochs
 from .graphs import (
+    all_edges_strength,
     build_combined_graph,
     build_graph,
     compute_combined_graph_metrics,
@@ -44,6 +51,7 @@ from .graphs import (
 from .io_utils import load_table
 from .methods import make_method
 from .null_models import circular_shift_thresholds, pseudo_dyad_thresholds, validate_null_config
+from .pseudo_dyads import run_pseudo_dyads, validate_pseudo_config
 from .metadata import build_graph_run_metadata, get_environment_info, get_run_context, write_run_metadata
 from .run_summary import RunSummary
 
@@ -139,6 +147,21 @@ def _group_cleaned_files(cfg: ToolkitConfig) -> Dict[tuple, dict]:
     return groups
 
 
+def _check_density(cfg: ToolkitConfig, edge_table: pd.DataFrame, where: str, run_context: Optional[dict],
+                   summary: Optional[RunSummary]) -> None:
+    """Warn when a graph has fewer positive edges than thresholds.density asks for."""
+    if cfg.thresholds.edge_rule != "density" or len(edge_table) == 0:
+        return
+    kept, target = int(edge_table["significant"].sum()), density_target(edge_table, cfg.thresholds.density)
+    if kept < target:
+        msg = f"{where}: only {kept} positive edges, fewer than the {target} that density {cfg.thresholds.density:g} asks for"
+        print(f"  WARNING: {msg}")
+        if run_context is not None:
+            run_context.setdefault("warnings", []).append(msg)
+        if summary is not None:
+            summary.warnings.append(msg)
+
+
 def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_id: str, df: pd.DataFrame, channels,
                              summary: Optional[RunSummary] = None, run_context: Optional[dict] = None,
                              environment_info: Optional[dict] = None,
@@ -147,6 +170,7 @@ def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_
     edge_table, significant_edges = compute_intrabrain_connectivity(df, channels, label, cfg.thresholds, cfg.connectivity)
     if edge_store is not None:
         edge_store[("intra", subject_id)] = edge_table
+    _check_density(cfg, edge_table, f"intra-brain graph {'/'.join(levels.values())}/subject_{subject_id}", run_context, summary)
 
     if summary is not None:
         n_expected = len(channels) * (len(channels) - 1) // 2
@@ -157,6 +181,8 @@ def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_
 
     metrics = compute_intrabrain_graph_metrics(G, edge_table)
     node_metrics = compute_node_metrics(G, {n: label for n in nodes})
+    if cfg.graphs.all_edges_strength:
+        node_metrics = node_metrics.merge(all_edges_strength(edge_table, nodes), on="node", how="left")
 
     out_dir = Path(cfg.output_dir) / "graphs" / "intra" / Path(*levels.values()) / f"subject_{subject_id}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -202,6 +228,8 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
                                                                     null_thresholds=null_thresholds)
     if edge_store is not None:
         edge_store[("inter", s1, s2)] = edge_table
+    _check_density(cfg, edge_table, f"inter-brain graph {'/'.join(levels.values())}: subject_{s1} vs subject_{s2}",
+                   run_context, summary)
 
     if summary is not None:
         n_expected = len(channels1) * len(channels2)
@@ -215,6 +243,8 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
     node_participant = {n: label1 for n in group_a_nodes}
     node_participant.update({n: label2 for n in group_b_nodes})
     node_metrics = compute_node_metrics(G, node_participant)
+    if cfg.graphs.all_edges_strength:
+        node_metrics = node_metrics.merge(all_edges_strength(edge_table, group_a_nodes + group_b_nodes), on="node", how="left")
 
     out_dir = Path(cfg.output_dir) / "graphs" / "inter" / Path(*levels.values()) / f"subject_{s1}_vs_subject_{s2}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -287,6 +317,10 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
     """Build inter-brain (pairwise) and intra-brain graphs from the cleaned epoch files."""
     method = make_method(cfg.connectivity)  # validate the connectivity settings before any work
     validate_null_config(cfg.thresholds, cfg.discovery.level_names)
+    validate_edge_config(cfg.thresholds, method.name)
+    validate_pseudo_config(cfg)
+    if cfg.graphs.all_edges_strength and method.name not in FISHER_Z_METHODS:
+        raise ValueError(f"graphs.all_edges_strength is for correlations, not for method {method.name!r}")
     groups = _group_cleaned_files(cfg)
     if not groups:
         print(f"No cleaned files found under {Path(cfg.output_dir) / 'cleaned_epochs'}. Run 'extract' first.")
@@ -414,6 +448,10 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
         result["combined"] = combined_df
         print(f"Built {len(combined_summaries)} combined two-brain graph(s). "
               f"Saved: {summary_dir / 'combined_graph_summary.csv'}")
+
+    if cfg.graphs.pseudo_dyads:
+        null_by_group = {k: v[0] for k, v in pseudo.items()} if cfg.thresholds.null_model == "pseudo_dyads" else None
+        result["pseudo_dyads"] = run_pseudo_dyads(cfg, method, loaded, null_by_group)
 
     if summary is not None:
         summary.n_intra_graphs = len(intra_summaries)

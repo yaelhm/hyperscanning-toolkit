@@ -1,11 +1,13 @@
 # Hyperscanning Toolkit
 
-**Version 2.2.0** — version 2.0 added a choice of connectivity measure:
+**Version 2.3.0** — version 2.0 added a choice of connectivity measure:
 Pearson (as in 1.0.0, optionally with an autocorrelation correction), wavelet transform
 coherence (WTC) or circular correlation (CCorr). Version 2.1 adds safeguards for measures
 without a p-value: per-edge thresholds from pseudo-dyads or surrogates, CCorr windows locked to
 events, and a warning when CCorr windows are too short. Version 2.2 adds the combined two-brain
-("hyper-brain") graph with its module measures, and density over valid channel pairs. With the
+("hyper-brain") graph with its module measures, and density over valid channel pairs. Version 2.3
+adds density thresholds, Fisher z weights, node strength without edge selection, and inter-brain
+graphs of pseudo-dyads (see [Threshold sensitivity](#threshold-sensitivity-and-pseudo-dyad-graphs)). With the
 default settings the output is identical to version 1.0.0, apart from one added column. See [Connectivity measures](#connectivity-measures)
 and `V2_CHANGES.md`.
 
@@ -99,6 +101,9 @@ thresholds:
   # null_percentile: 95                # edge kept above this percentile of its null values
   # null_n_surrogates: 200             # pseudo-dyads per group, or shifts per session
   # null_seed: 0
+  # edge_rule: significance            # "significance" | "density" (strongest edges of each graph)
+  # density: 0.2                       # with edge_rule: density
+  # edge_weight: value                 # "value" | "fisher_z" (pearson, ccorr)
 
 connectivity:            # optional; omitted = Pearson exactly as in 1.0.0
   method: pearson        # "pearson" | "wtc" | "ccorr"
@@ -113,6 +118,26 @@ connectivity:            # optional; omitted = Pearson exactly as in 1.0.0
 
 output_dir: outputs
 ```
+
+### Threshold sensitivity and pseudo-dyad graphs
+
+Added in 2.3; all off by default.
+
+| Setting | What it does |
+|---|---|
+| `thresholds.edge_rule: density` with `thresholds.density: 0.2` | keeps the strongest positive 20% of the valid channel pairs, separately in each intra- and inter-brain graph; p-values are not used |
+| `thresholds.edge_weight: fisher_z` | weights kept edges by Fisher z; the kept edges do not change |
+| `graphs.all_edges_strength: true` | adds node strength over **all** tested edges, negative ones included, to `node_metrics.csv` (`strength_all_edges_z`, `mean_all_edges_z`) |
+| `graphs.pseudo_dyads: true` with `graphs.pseudo_pair_level: dyad` | computes real pairs and pseudo-dyads with identical settings: `graphs/pseudo_dyads/pair_summary.csv` and `node_metrics.csv` |
+
+`graphs.pseudo_dyads` and `thresholds.null_model: pseudo_dyads` answer different questions. The
+first leaves the real graphs as they are and lets you test whether a graph result differs between
+real and unrelated pairs. The second decides which single edges of the real graphs to keep.
+
+- Fixing the density removes real differences between dyads in how much coupling there is, so an
+  effect on overall coupling can disappear under it.
+- Pseudo-dyads that share a person are not independent; do not count them as extra participants.
+  `examples/3hyper_mother_infant/aq_threshold_analysis.py` shows a re-pairing test.
 
 ## Connectivity measures
 
@@ -288,7 +313,9 @@ module shared by both brains, its measures, bad-channel handling and the pipelin
 event-locked windows against a window-by-window computation, and that pseudo-dyad thresholds keep
 partner-specific coupling but not coupling from a shared task. `tests/test_pipeline.py` runs the full pipeline against a synthetic dataset
 with made-up column names and epoch markers, to confirm the toolkit isn't
-secretly fNIRS-specific.
+secretly fNIRS-specific. `tests/test_thresholds_and_pseudo_dyads.py` checks the density rule, Fisher z
+weights, strength over all edges, pseudo-dyad graphs against a direct computation, and the mixed
+model of the mother-infant study script.
 
 ## Status
 

@@ -101,6 +101,14 @@ class ThresholdConfig:
     percentile of the same channel pair's null values. Intra-brain edges are not affected.
     null_n_surrogates: pseudo-dyads per group (sampled without replacement from all possible
     pairs if there are more), or shifts per session. null_seed fixes the random draws.
+
+    edge_rule (v2.3): how edges are selected, applied to each intra- and inter-brain graph on its own:
+        "significance"  - p_threshold / r_threshold / null_model as described above (default).
+        "density"       - keep the strongest positive edges, `density` (0..1) of the channel pairs
+                          with a finite value; p_threshold, r_threshold are not used. If a graph has
+                          fewer positive edges than that, all of them are kept and a warning is given.
+    edge_weight (v2.3): weight of a kept edge: "value" (the coupling value, default) or "fisher_z"
+        (arctanh of it; "pearson" and "ccorr" only). It never changes which edges are kept.
     """
 
     p_threshold: float = 0.05
@@ -111,6 +119,9 @@ class ThresholdConfig:
     null_pair_level: Optional[str] = None
     null_seed: int = 0
     null_min_shift: float = 0.1
+    edge_rule: str = "significance"
+    density: Optional[float] = None
+    edge_weight: str = "value"
 
 
 @dataclass
@@ -168,12 +179,29 @@ class GraphConfig:
     louvain_runs:     "louvain" only: runs with seeds seed, seed+1, ...; the partition with the
                       highest modularity is kept.
     seed:             random seed for "louvain".
+
+    all_edges_strength (v2.3): add three columns to every intra- and inter-brain node_metrics.csv,
+                      computed from ALL tested edges of the node, kept or not, negative ones
+                      included: n_all_edges, strength_all_edges_z (sum of Fisher z) and
+                      mean_all_edges_z (their mean). "pearson" and "ccorr" only.
+    pseudo_dyads (v2.3): also compute the inter-brain graph of pseudo-dyads (participant 1 of one
+                      session with participant 2 of another session with the same value of every
+                      level except `pseudo_pair_level`), with exactly the settings used for the
+                      real pairs. Real and pseudo pairs are written together to graphs/pseudo_dyads/.
+    pseudo_pair_level: the discovery level that identifies the dyad, e.g. "dyad".
+    pseudo_max_pairs: pseudo-dyads per group; 0 (default) = all possible pairs.
+    pseudo_seed:      random seed for drawing them when pseudo_max_pairs is smaller than that.
     """
     combined: bool = False
     community_method: str = "greedy"
     resolution: float = 1.0
     louvain_runs: int = 1
     seed: int = 0
+    all_edges_strength: bool = False
+    pseudo_dyads: bool = False
+    pseudo_pair_level: Optional[str] = None
+    pseudo_max_pairs: int = 0
+    pseudo_seed: int = 0
 
     def __post_init__(self):
         if self.community_method not in ("greedy", "louvain"):
