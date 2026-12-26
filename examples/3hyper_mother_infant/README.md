@@ -79,7 +79,7 @@ python aq_threshold_analysis.py --config config.yaml --participants participants
 `--roi-map rois.csv` (columns `channel`, `roi`) to average channels within ROI.
 
 The script runs the original threshold, Fisher z weights, the autocorrelation-corrected
-threshold, densities of 10-50% and "all edges", then compares the AQ slope in real pairs with
+threshold, densities of 10-50% and "all edges", and (2.4) the agreed rule `recommended`, then compares the AQ slope in real pairs with
 1,000 random one-to-one re-pairings of mothers and infants.
 
 | Output | Content |
@@ -91,5 +91,44 @@ threshold, densities of 10-50% and "all edges", then compares the AQ slope in re
 | `intra_node_strength.csv` | intra-brain node strengths of every run, for the intra-brain models |
 
 Mother-side and infant-side nodes are reported separately, and the BH correction covers all
-nodes and conditions of one side within one specification. The confidence intervals are Wald
+nodes and conditions of one side within one specification. The density of the whole network is
+tested as well (`whole network`). Unusable channels are left out, not counted as 0 (changed in 2.4). The confidence intervals are Wald
 intervals; use the R (lmerTest) model for the tables of the paper.
+
+## 4. All graph measures with separate inter- and intra-brain thresholds (2.4)
+
+`config_network_thresholds.yaml` holds the rule:
+
+- **Inter-brain:** positive and above the 95th percentile of the same channel pair over all
+  unrelated mother-infant pairs in the same task.
+- **Intra-brain** (mother and infant separately): positive and p < .05 after correcting the degrees
+  of freedom for autocorrelation.
+- No FDR over channel pairs, and no combined ("hyper-brain") network.
+
+1. Make `rois.csv` with the columns `channel` (e.g. `HbO_CH1`) and `roi`.
+2. Make `families.csv` with the columns `dyad` and `family`, one row per dyad. Repeat visits and
+   siblings share a family. Keep it out of the repository.
+3. Compute the measures:
+
+```bash
+python network_measures.py --config config_network_thresholds.yaml --roi-map rois.csv --families families.csv --output ../../outputs/network_measures
+```
+
+4. Compare the AQ effect in real and random dyads. `participants.csv` is as in section 3, plus the
+   column `family`:
+
+```bash
+python aq_threshold_analysis.py --config config_network_thresholds.yaml --participants participants.csv --roi-map rois.csv --specs recommended --output ../../outputs/aq_recommended
+```
+
+| Output of step 3 | Content |
+|---|---|
+| `intra_mother_graph.csv`, `intra_infant_graph.csv`, `inter_graph.csv` | one row per dyad and condition: density, efficiency, path length, modularity, small-world index and the other graph measures |
+| `..._nodes.csv` | one row per channel |
+| `..._roi.csv` | one row per ROI. In the inter-brain tables `side` is `mother` or `infant` |
+| `edges_kept.csv` | percentage of edges kept per network and condition |
+
+The column `specification` is `main`, or `edge_fdr` for the intra-brain sensitivity analysis with
+FDR over channel pairs. `strength_all_edges_z` and `mean_all_edges_z` are node strength over all
+connections (Fisher z), with no threshold. The main README lists the measures that are 0 by
+construction in an inter-brain network: do not test or interpret those.

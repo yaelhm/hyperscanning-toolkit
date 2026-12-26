@@ -50,7 +50,8 @@ from .graphs import (
 )
 from .io_utils import load_table
 from .methods import make_method
-from .null_models import circular_shift_thresholds, pseudo_dyad_thresholds, validate_null_config
+from .measures import extended_measures, load_roi_map, roi_average
+from .null_models import circular_shift_thresholds, load_families, pseudo_dyad_thresholds, rng_for, validate_null_config
 from .pseudo_dyads import run_pseudo_dyads, validate_pseudo_config
 from .metadata import build_graph_run_metadata, get_environment_info, get_run_context, write_run_metadata
 from .run_summary import RunSummary
@@ -162,6 +163,11 @@ def _check_density(cfg: ToolkitConfig, edge_table: pd.DataFrame, where: str, run
             summary.warnings.append(msg)
 
 
+def _write_roi_metrics(cfg: ToolkitConfig, node_metrics: pd.DataFrame, edge_table: pd.DataFrame, out_dir: Path) -> None:
+    if cfg.graphs.roi_file:
+        roi_average(node_metrics, edge_table, load_roi_map(cfg.graphs.roi_file)).to_csv(out_dir / "roi_metrics.csv", index=False)
+
+
 def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_id: str, df: pd.DataFrame, channels,
                              summary: Optional[RunSummary] = None, run_context: Optional[dict] = None,
                              environment_info: Optional[dict] = None,
@@ -183,6 +189,11 @@ def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_
     node_metrics = compute_node_metrics(G, {n: label for n in nodes})
     if cfg.graphs.all_edges_strength:
         node_metrics = node_metrics.merge(all_edges_strength(edge_table, nodes), on="node", how="left")
+    if cfg.graphs.extended_measures:
+        extra, extra_nodes = extended_measures(
+            G, edge_table, rng_for(cfg.graphs.seed, (*levels.values(), subject_id)), n_random=int(cfg.graphs.small_world_n_random))
+        metrics.update(extra)
+        node_metrics = node_metrics.merge(extra_nodes, on="node", how="left")
 
     out_dir = Path(cfg.output_dir) / "graphs" / "intra" / Path(*levels.values()) / f"subject_{subject_id}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -196,6 +207,7 @@ def _build_intrabrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], subject_
     significant_edges[["source", "target", "weight", "raw_r", "p_value"]].to_csv(out_dir / "edge_table.csv", index=False)
     pd.DataFrame([metrics]).to_csv(out_dir / "graph_metrics.csv", index=False)
     node_metrics.to_csv(out_dir / "node_metrics.csv", index=False)
+    _write_roi_metrics(cfg, node_metrics, edge_table, out_dir)
 
     viz_path = out_dir / "graph.png"
     visualize_intrabrain_graph(G, viz_path, title=f"Intra-brain connectivity — {'/'.join(levels.values())}/subject_{subject_id}")
@@ -245,6 +257,11 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
     node_metrics = compute_node_metrics(G, node_participant)
     if cfg.graphs.all_edges_strength:
         node_metrics = node_metrics.merge(all_edges_strength(edge_table, group_a_nodes + group_b_nodes), on="node", how="left")
+    if cfg.graphs.extended_measures:
+        extra, extra_nodes = extended_measures(
+            G, edge_table, rng_for(cfg.graphs.seed, (*levels.values(), s1, s2)), group_a_nodes, n_random=int(cfg.graphs.small_world_n_random))
+        metrics.update(extra)
+        node_metrics = node_metrics.merge(extra_nodes, on="node", how="left")
 
     out_dir = Path(cfg.output_dir) / "graphs" / "inter" / Path(*levels.values()) / f"subject_{s1}_vs_subject_{s2}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -256,6 +273,7 @@ def _build_interbrain_graph(cfg: ToolkitConfig, levels: Dict[str, str], s1: str,
     significant_edges[["source", "target", "weight", "raw_r", "p_value"]].to_csv(out_dir / "edge_table.csv", index=False)
     pd.DataFrame([metrics]).to_csv(out_dir / "graph_metrics.csv", index=False)
     node_metrics.to_csv(out_dir / "node_metrics.csv", index=False)
+    _write_roi_metrics(cfg, node_metrics, edge_table, out_dir)
     if null_table is not None:
         null_table.to_csv(out_dir / "null_thresholds.csv", index=False)
 
@@ -321,6 +339,7 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
     validate_pseudo_config(cfg)
     if cfg.graphs.all_edges_strength and method.name not in FISHER_Z_METHODS:
         raise ValueError(f"graphs.all_edges_strength is for correlations, not for method {method.name!r}")
+    roi_map = load_roi_map(cfg.graphs.roi_file) if cfg.graphs.roi_file else None
     groups = _group_cleaned_files(cfg)
     if not groups:
         print(f"No cleaned files found under {Path(cfg.output_dir) / 'cleaned_epochs'}. Run 'extract' first.")
@@ -370,6 +389,15 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
             summary.n_processed_sessions += 1
         loaded.append({"levels": levels, "dfs": dfs, "channels": channels_map})
 
+    if roi_map is not None:
+        no_roi = sorted({c for s in loaded for chs in s["channels"].values() for c in chs} - set(roi_map))
+        if no_roi:
+            msg = f"channels without an ROI, left out of roi_metrics.csv: {no_roi}"
+            print(f"  WARNING: {msg}")
+            run_context["warnings"].append(msg)
+            if summary is not None:
+                summary.warnings.append(msg)
+
     # Safeguard: circular correlation in windows shorter than one cycle of the signal (checked
     # once, on the first participant table).
     if loaded and hasattr(method, "window_check"):
@@ -395,7 +423,8 @@ def run_graphs(cfg: ToolkitConfig, summary: Optional[RunSummary] = None) -> Dict
 
     pseudo = {}
     if cfg.thresholds.null_model == "pseudo_dyads":
-        pseudo = pseudo_dyad_thresholds(method, loaded, cfg.thresholds)
+        pseudo = pseudo_dyad_thresholds(method, loaded, cfg.thresholds,
+                                        load_families(cfg, cfg.thresholds.null_pair_level, loaded))
         for gkey, (_, table, n_pairs) in pseudo.items():
             d = Path(cfg.output_dir) / "null_thresholds" / Path(*gkey) if gkey else Path(cfg.output_dir) / "null_thresholds"
             d.mkdir(parents=True, exist_ok=True)

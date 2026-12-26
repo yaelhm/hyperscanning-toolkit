@@ -79,6 +79,10 @@ class DiscoveryConfig:
     level_names: List[str] = field(default_factory=lambda: ["condition", "dyad", "session"])
     file_glob: str = "subject_*.xlsx"
     filename_subject_regex: str = r"subject_(\d+)"
+    family_file: Optional[str] = None
+    """v2.4: CSV with a column named after the pair level (e.g. dyad) and a column `family`.
+    Pseudo-dyads are then never formed between two sessions of one family (siblings, repeat
+    visits). It may hold other columns."""
 
 
 @dataclass
@@ -109,6 +113,13 @@ class ThresholdConfig:
                           fewer positive edges than that, all of them are kept and a warning is given.
     edge_weight (v2.3): weight of a kept edge: "value" (the coupling value, default) or "fisher_z"
         (arctanh of it; "pearson" and "ccorr" only). It never changes which edges are kept.
+
+    inter_use_p_value (v2.4): False = inter-brain edges are selected by r_threshold and the null
+        threshold alone, without p_threshold (needs a null_model). Intra-brain edges still use
+        p_threshold. Default True.
+    intra_fdr (v2.4): True = intra-brain edges need a Benjamini-Hochberg corrected p-value below
+        p_threshold, over all valid channel pairs of that graph (column p_fdr). Default False.
+    null_n_surrogates may be 0 with "pseudo_dyads" (v2.4): all possible pseudo-dyads.
     """
 
     p_threshold: float = 0.05
@@ -122,6 +133,8 @@ class ThresholdConfig:
     edge_rule: str = "significance"
     density: Optional[float] = None
     edge_weight: str = "value"
+    inter_use_p_value: bool = True
+    intra_fdr: bool = False
 
 
 @dataclass
@@ -191,6 +204,13 @@ class GraphConfig:
     pseudo_pair_level: the discovery level that identifies the dyad, e.g. "dyad".
     pseudo_max_pairs: pseudo-dyads per group; 0 (default) = all possible pairs.
     pseudo_seed:      random seed for drawing them when pseudo_max_pairs is smaller than that.
+
+    extended_measures (v2.4): add path length, weighted efficiency, local efficiency and the
+                      small-world index (bipartite versions for inter-brain graphs) to every
+                      graph_metrics.csv and node_metrics.csv; see measures.py.
+    small_world_n_random: random graphs per small-world index. `seed` fixes them.
+    roi_file (v2.4):  CSV with the columns channel, roi. Every graph folder then also gets
+                      roi_metrics.csv: node measures averaged over the usable channels of each ROI.
     """
     combined: bool = False
     community_method: str = "greedy"
@@ -202,12 +222,17 @@ class GraphConfig:
     pseudo_pair_level: Optional[str] = None
     pseudo_max_pairs: int = 0
     pseudo_seed: int = 0
+    extended_measures: bool = False
+    small_world_n_random: int = 100
+    roi_file: Optional[str] = None
 
     def __post_init__(self):
         if self.community_method not in ("greedy", "louvain"):
             raise ValueError(f"graphs.community_method must be 'greedy' or 'louvain', got {self.community_method!r}")
         if self.resolution <= 0:
             raise ValueError("graphs.resolution must be > 0")
+        if int(self.small_world_n_random) < 1:
+            raise ValueError("graphs.small_world_n_random must be at least 1")
 
 
 @dataclass
@@ -250,6 +275,10 @@ class ToolkitConfig:
         base_dir = path.resolve().parent
         cfg.discovery.root = str(_resolve_relative(cfg.discovery.root, base_dir))
         cfg.output_dir = str(_resolve_relative(cfg.output_dir, base_dir))
+        if cfg.discovery.family_file:
+            cfg.discovery.family_file = str(_resolve_relative(cfg.discovery.family_file, base_dir))
+        if cfg.graphs.roi_file:
+            cfg.graphs.roi_file = str(_resolve_relative(cfg.graphs.roi_file, base_dir))
         cfg.config_path = str(path.resolve())
         return cfg
 

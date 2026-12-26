@@ -34,7 +34,6 @@ never count them as extra participants. Use them to build a null distribution by
 
 from __future__ import annotations
 
-from itertools import permutations
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -42,9 +41,9 @@ import numpy as np
 import pandas as pd
 
 from .config import ToolkitConfig
-from .connectivity import FISHER_Z_METHODS, _edge, _finalize_edge_table, _prepare
+from .connectivity import FISHER_Z_METHODS, _edge, _finalize_edge_table, _prepare, inter_uses_p
 from .graphs import all_edges_strength, valid_pair_density
-from .null_models import rng_for
+from .null_models import load_families, rng_for, unrelated_pairs
 
 
 def validate_pseudo_config(cfg: ToolkitConfig) -> None:
@@ -87,7 +86,7 @@ def _pair_rows(cfg, method, prepared, a: dict, b: dict, id_a: str, id_b: str, in
             if e is not None:
                 e["_ch1"], e["_ch2"] = c1, c2
                 edges.append(e)
-    table, _ = _finalize_edge_table(edges, cfg.thresholds, method.name == "pearson", null_thr)
+    table, _ = _finalize_edge_table(edges, cfg.thresholds, inter_uses_p(cfg.thresholds, method), null_thr)
     # The two people may carry the same id in pseudo pairs, so nodes are told apart by side.
     sides = [("source", id_a, l1, ch1), ("target", id_b, l2, ch2)]
     rows, w = [], table["weight"].fillna(0.0) if len(table) else None
@@ -126,11 +125,12 @@ def run_pseudo_dyads(cfg: ToolkitConfig, method, sessions: List[dict],
         if len(s["dfs"]) == 2:
             groups.setdefault(tuple(v for k, v in s["levels"].items() if k != level), []).append(s)
     names = [k for k in cfg.discovery.level_names if k != level]
+    families = load_families(cfg, level, sessions)
     summaries, nodes = [], []
     for key, ss in groups.items():
-        pairs = list(permutations(range(len(ss)), 2))
+        pairs = unrelated_pairs(ss, level, families)
         if not pairs:
-            print(f"  WARNING: group {'/'.join(key) or '(all)'} has fewer than two sessions; no pseudo-dyads.")
+            print(f"  WARNING: group {'/'.join(key) or '(all)'} has no two unrelated sessions; no pseudo-dyads.")
         if 0 < int(g.pseudo_max_pairs) < len(pairs):
             idx = rng_for(g.pseudo_seed, key).choice(len(pairs), size=int(g.pseudo_max_pairs), replace=False)
             pairs = [pairs[i] for i in sorted(idx)]

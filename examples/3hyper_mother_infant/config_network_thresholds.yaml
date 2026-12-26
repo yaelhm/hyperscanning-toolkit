@@ -1,0 +1,48 @@
+# 3HYPER mother-infant: a separate edge rule for the inter-brain and the intra-brain networks (v2.4)
+#
+# Inter-brain edge: positive, and above the 95th percentile of the same channel pair over all
+#   unrelated mother-infant pairs in the same task. No p-value.
+# Intra-brain edge: positive, and p < .05 with degrees of freedom corrected for autocorrelation.
+# No FDR over channel pairs in either; no combined ("hyper-brain") network.
+#
+# Use with network_measures.py and aq_threshold_analysis.py, or directly:
+#   python -m hyperscanning_toolkit --config config_network_thresholds.yaml run
+
+channels:
+  mode: regex
+  pattern: "^HbO_CH\\d+$"
+
+epoching:
+  mode: none
+
+discovery:
+  root: ../../data
+  session_glob: "dyad_*/condition_*"
+  level_names: ["dyad", "condition"]
+  file_glob: "subject_*.csv"
+  filename_subject_regex: "subject_(\\w+)"   # captures "baby" / "mom"
+  # family_file: families.csv        # columns dyad, family: no "unrelated" pairs within one family
+
+connectivity:
+  method: pearson
+  autocorrelation_correction: effective_df
+
+thresholds:
+  p_threshold: 0.05                  # intra-brain edges only
+  r_threshold: 0.0                   # positive edges only
+  inter_use_p_value: false
+  null_model: pseudo_dyads
+  null_pair_level: dyad
+  null_percentile: 95
+  null_n_surrogates: 0               # 0 = all unrelated pairs
+  intra_fdr: false                   # true = sensitivity analysis with FDR over channel pairs
+
+graphs:
+  combined: false
+  extended_measures: true
+  small_world_n_random: 100
+  seed: 0
+  all_edges_strength: true
+  # roi_file: rois.csv               # columns channel, roi
+
+output_dir: ../../outputs/3hyper_network_thresholds

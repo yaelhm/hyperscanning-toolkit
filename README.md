@@ -1,13 +1,15 @@
 # Hyperscanning Toolkit
 
-**Version 2.3.0** — version 2.0 added a choice of connectivity measure:
+**Version 2.4.0** — version 2.0 added a choice of connectivity measure:
 Pearson (as in 1.0.0, optionally with an autocorrelation correction), wavelet transform
 coherence (WTC) or circular correlation (CCorr). Version 2.1 adds safeguards for measures
 without a p-value: per-edge thresholds from pseudo-dyads or surrogates, CCorr windows locked to
 events, and a warning when CCorr windows are too short. Version 2.2 adds the combined two-brain
 ("hyper-brain") graph with its module measures, and density over valid channel pairs. Version 2.3
 adds density thresholds, Fisher z weights, node strength without edge selection, and inter-brain
-graphs of pseudo-dyads (see [Threshold sensitivity](#threshold-sensitivity-and-pseudo-dyad-graphs)). With the
+graphs of pseudo-dyads (see [Threshold sensitivity](#threshold-sensitivity-and-pseudo-dyad-graphs)). Version 2.4 lets inter- and
+intra-brain graphs use different edge rules and adds small-worldness, path length, local
+efficiency and ROI averages (see [Separate rules](#separate-rules-for-inter--and-intra-brain-graphs)). With the
 default settings the output is identical to version 1.0.0, apart from one added column. See [Connectivity measures](#connectivity-measures)
 and `V2_CHANGES.md`.
 
@@ -104,6 +106,8 @@ thresholds:
   # edge_rule: significance            # "significance" | "density" (strongest edges of each graph)
   # density: 0.2                       # with edge_rule: density
   # edge_weight: value                 # "value" | "fisher_z" (pearson, ccorr)
+  # inter_use_p_value: true            # false = inter-brain edges by the null threshold alone
+  # intra_fdr: false                   # true = FDR over the channel pairs of each intra-brain graph
 
 connectivity:            # optional; omitted = Pearson exactly as in 1.0.0
   method: pearson        # "pearson" | "wtc" | "ccorr"
@@ -138,6 +142,37 @@ real and unrelated pairs. The second decides which single edges of the real grap
   effect on overall coupling can disappear under it.
 - Pseudo-dyads that share a person are not independent; do not count them as extra participants.
   `examples/3hyper_mother_infant/aq_threshold_analysis.py` shows a re-pairing test.
+
+### Separate rules for inter- and intra-brain graphs
+
+Added in 2.4; all off by default. An inter-brain edge can be judged against unrelated pairs, but
+an intra-brain edge cannot, because both channels belong to one person.
+
+| Setting | What it does |
+|---|---|
+| `thresholds.inter_use_p_value: false` with `null_model: pseudo_dyads` | an inter-brain edge is kept when it is above `r_threshold` and above its null threshold; the p-value is ignored. Intra-brain edges still use `p_threshold` |
+| `thresholds.null_n_surrogates: 0` | the null uses all unrelated pairs |
+| `discovery.family_file` | CSV with the pair level (e.g. `dyad`) and `family`: sessions of one family are never treated as unrelated, in the null thresholds and in `graphs.pseudo_dyads` |
+| `thresholds.intra_fdr: true` | Benjamini-Hochberg over the channel pairs of each intra-brain graph |
+| `graphs.extended_measures: true` | the measures below, in `graph_metrics.csv` and `node_metrics.csv` |
+| `graphs.roi_file` | CSV with `channel`, `roi`: adds `roi_metrics.csv`, node measures averaged over the usable channels of each ROI |
+
+| Measure | Intra-brain | Inter-brain |
+|---|---|---|
+| Density, node strength, degree, global efficiency, path length, betweenness, closeness | yes | yes |
+| Eigenvector centrality | yes | yes; dominated by the largest connected part when the graph is split |
+| Clustering, transitivity, local efficiency | yes | **0 by construction** (no triangles). Use `bipartite_clustering_coefficient`, `bipartite_clustering` |
+| Small-world index | `small_world_index` | undefined. `bipartite_small_world_index` is a bipartite analogue, a different quantity |
+| Modularity | `modularity` | `bipartite_modularity` (Barber 2007) |
+
+- `global_efficiency_weighted`, `characteristic_path_length_weighted`, `betweenness_centrality_weighted`,
+  `closeness_centrality_weighted` and `local_efficiency_weighted` use 1 / weight as the distance.
+  The older `betweenness_centrality` and `closeness_centrality` use the weight itself, so a
+  stronger edge counts as **longer**; they are unchanged for comparability. Prefer the new columns.
+- Path length and small-worldness describe the largest connected component; check
+  `largest_component_share`. A blank small-world index means it could not be computed.
+- The small-world index compares each graph with `small_world_n_random` random graphs that have the
+  same node degrees. It is noisy for sparse graphs of few channels.
 
 ## Connectivity measures
 

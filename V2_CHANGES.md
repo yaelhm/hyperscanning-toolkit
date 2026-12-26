@@ -9,6 +9,27 @@ It lives on its own branch, `v2`, built from `master` (1.0.0); `master` is uncha
 validation of 2.0.0 on the Chen et al. (2025) data is on the `validation/chen2025` branch
 (`examples/chen2025/run_toolkit_v2.py` and `analysis/v2_*.py`); results are summarised below.
 
+## 2.4.0: separate edge rules per network, small-worldness, ROIs
+
+| File | Change |
+|---|---|
+| `hyperscanning_toolkit/measures.py` | **new**: path length, weighted efficiency, local efficiency, small-world index, bipartite clustering / small-world / modularity, ROI averages |
+| `hyperscanning_toolkit/config.py` | `thresholds.inter_use_p_value`, `intra_fdr`, `null_n_surrogates: 0`; `discovery.family_file`; `graphs.extended_measures`, `small_world_n_random`, `roi_file` |
+| `hyperscanning_toolkit/connectivity.py`, `null_models.py`, `pseudo_dyads.py`, `pipeline.py` | use the above |
+| `examples/3hyper_mother_infant/config_network_thresholds.yaml`, `network_measures.py` | **new**: the agreed rule, and one table per network and level |
+| `examples/3hyper_mother_infant/aq_threshold_analysis.py` | specification `recommended`; families; density of the whole network; unusable channels are left out instead of counted as 0 |
+| `tests/test_network_thresholds_and_measures.py` | **new**: 17 tests |
+
+All options are off by default. The CSV tables and figures of a default run, and of a run with
+pseudo-dyad thresholds and pseudo-dyad graphs, are byte-identical to 2.3.0 (simulated data).
+
+Checks on simulated data (no real mother-infant data was used):
+- Null thresholds equal a direct calculation from the raw files, without same-family pairs.
+- Path length, efficiency, clustering and centralities equal networkx; bipartite modularity
+  is at least that of an exhaustive search over partitions into up to 3 modules.
+- Inter-brain graphs of 18 + 18 channels with 7-11% of edges kept: the bipartite small-world index
+  could be computed in 64-93% of graphs, and the largest component held 50-66% of the channels.
+
 ## 2.3.0: threshold sensitivity and pseudo-dyad graphs
 
 | File | Change |

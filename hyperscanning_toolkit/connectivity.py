@@ -57,6 +57,25 @@ def validate_edge_config(t: ThresholdConfig, method_name: str) -> None:
         raise ValueError(f"thresholds.edge_weight must be 'value' or 'fisher_z', not {t.edge_weight!r}")
     if t.edge_weight == "fisher_z" and method_name not in FISHER_Z_METHODS:
         raise ValueError(f"thresholds.edge_weight 'fisher_z' is for correlations, not for method {method_name!r}")
+    if not t.inter_use_p_value and (t.null_model == "none" or t.edge_rule == "density"):
+        raise ValueError("thresholds.inter_use_p_value: false needs edge_rule 'significance' and a null_model; "
+                         "otherwise every positive inter-brain edge would be kept")
+    if t.intra_fdr and (method_name != "pearson" or t.edge_rule == "density"):
+        raise ValueError("thresholds.intra_fdr needs method 'pearson' and edge_rule 'significance'")
+
+
+def bh_adjust(p) -> np.ndarray:
+    """Benjamini-Hochberg corrected p-values; missing values stay missing and are not counted."""
+    p = np.asarray(p, dtype=float)
+    out, ok = np.full(len(p), np.nan), np.isfinite(p)
+    m = int(ok.sum())
+    if m:
+        order = np.argsort(p[ok])[::-1]
+        adj = np.minimum.accumulate(p[ok][order] * m / np.arange(m, 0, -1))
+        back = np.empty(m)
+        back[order] = np.minimum(adj, 1)
+        out[ok] = back
+    return out
 
 
 def density_target(edge_table: pd.DataFrame, density: float) -> int:
@@ -76,8 +95,8 @@ EDGE_COLUMNS = ["source", "target", "weight", "raw_r", "p_value", "significant"]
 
 
 def _finalize_edge_table(all_edges: list, thresholds: ThresholdConfig, uses_p: bool,
-                         null_thresholds: Optional[Dict[Tuple[str, str], float]] = None
-                         ) -> Tuple[pd.DataFrame, pd.DataFrame]:
+                         null_thresholds: Optional[Dict[Tuple[str, str], float]] = None,
+                         fdr: bool = False) -> Tuple[pd.DataFrame, pd.DataFrame]:
     if not all_edges:
         empty = pd.DataFrame(columns=EDGE_COLUMNS)
         return empty, empty.copy()
@@ -88,7 +107,9 @@ def _finalize_edge_table(all_edges: list, thresholds: ThresholdConfig, uses_p: b
     else:
         keep = edge_table["raw_r"] > thresholds.r_threshold
     if uses_p and thresholds.edge_rule != "density":
-        keep &= edge_table["p_value"] < thresholds.p_threshold
+        if fdr:
+            edge_table["p_fdr"] = bh_adjust(edge_table["p_value"])
+        keep &= edge_table["p_fdr" if fdr else "p_value"] < thresholds.p_threshold
     if null_thresholds is not None:
         # per-edge threshold from the null distribution; no null value -> edge not kept
         edge_table["null_threshold"] = [null_thresholds.get((a, b), np.nan)
@@ -116,6 +137,10 @@ def _edge(method, pa, pb, source: str, target: str) -> Optional[dict]:
         return None
     value, p_value, extra = res
     return {"source": source, "target": target, "raw_r": value, "p_value": p_value, **extra}
+
+
+def inter_uses_p(thresholds: ThresholdConfig, method) -> bool:
+    return method.name == "pearson" and thresholds.inter_use_p_value
 
 
 def interbrain_edges(method, df1: pd.DataFrame, df2: pd.DataFrame, channels1: List[str], channels2: List[str],
@@ -155,7 +180,7 @@ def compute_interbrain_connectivity(
     `null_threshold` column and an edge is kept only above it."""
     method = make_method(connectivity)
     all_edges = interbrain_edges(method, df1, df2, channels1, channels2, label1, label2)
-    return _finalize_edge_table(all_edges, thresholds, method.name == "pearson", null_thresholds)
+    return _finalize_edge_table(all_edges, thresholds, inter_uses_p(thresholds, method), null_thresholds)
 
 
 def compute_intrabrain_connectivity(
@@ -173,4 +198,4 @@ def compute_intrabrain_connectivity(
         e = _edge(method, prep[ch1], prep[ch2], f"{label}_{ch1}", f"{label}_{ch2}")
         if e is not None:
             all_edges.append(e)
-    return _finalize_edge_table(all_edges, thresholds, method.name == "pearson")
+    return _finalize_edge_table(all_edges, thresholds, method.name == "pearson", fdr=thresholds.intra_fdr)
