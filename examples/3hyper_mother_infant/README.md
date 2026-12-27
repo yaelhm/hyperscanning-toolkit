@@ -79,12 +79,13 @@ python aq_threshold_analysis.py --config config.yaml --participants participants
 `--roi-map rois.csv` (columns `channel`, `roi`) to average channels within ROI.
 
 The script runs the original threshold, Fisher z weights, the autocorrelation-corrected
-threshold, densities of 10-50% and "all edges", and (2.4) the agreed rule `recommended`, then compares the AQ slope in real pairs with
-1,000 random one-to-one re-pairings of mothers and infants.
+threshold, densities of 10-50% and "all edges", and (2.4) the agreed rule `recommended`, then tests whether the AQ slope is
+specific to real pairs: the same model is fitted to each real pair's strength minus the value its two
+members show with unrelated partners (changed in 2.4.1).
 
 | Output | Content |
 |---|---|
-| `aq_slopes.csv` | AQ slope per node and condition, 95% CI, random-dyad range, `p_real_vs_random` and its BH-corrected value; `pct_zero` = share of dyads whose node strength is 0 |
+| `aq_slopes.csv` | AQ slope per node and condition, 95% CI and `p_wald`; the slope after removing what unrelated partners show (`slope_vs_unrelated`, `p_vs_unrelated`); BH-corrected values; `pct_zero` = share of dyads whose node strength is 0 |
 | `aq_condition_interaction.csv` | AQ x Condition test |
 | `real_vs_random_level.csv` | mean node strength, real vs random |
 | `edges_kept.csv` | percentage of edges kept per graph and condition |
@@ -132,3 +133,11 @@ The column `specification` is `main`, or `edge_fdr` for the intra-brain sensitiv
 FDR over channel pairs. `strength_all_edges_z` and `mean_all_edges_z` are node strength over all
 connections (Fisher z), with no threshold. The main README lists the measures that are 0 by
 construction in an inter-brain network: do not test or interpret those.
+
+- In the `_nodes.csv` tables an unusable channel is blank, not 0.
+- For whole-network clustering use `average_clustering_usable` (unweighted) or
+  `average_clustering_weighted_usable`; `average_clustering_coefficient` counts bad channels as 0.
+- For the comparison with unrelated partners, rely on `all_edges_z` in `aq_slopes.csv`. With
+  thresholded strength, `p_vs_unrelated` can still be significant when AQ only changes how strongly
+  a mother responds to the shared task (7% of simulated studies with a moderate task signal and
+  45% with a strong one, against 5% with all edges).

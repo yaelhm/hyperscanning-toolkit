@@ -121,7 +121,9 @@ class Pearson:
         m = len(ra)
         w = (n - np.arange(1, m + 1)) / n
         s = float(np.sum(w * ra * rb))
-        n_eff = float(np.clip(n / (1 + 2 * s), 3, n))
+        # An inflation factor of 0 or less has no finite n_eff: use the upper bound, as for any
+        # factor below 1.
+        n_eff = float(np.clip(n / (1 + 2 * s), 3, n)) if 1 + 2 * s > 0 else float(n)
         return r, _p_from_r(r, n_eff), {"n_eff": n_eff}
 
 

@@ -46,6 +46,31 @@ def build_graph(edge_table: pd.DataFrame, node_groups: Dict[str, List[str]]) -> 
     return G
 
 
+def largest_component(G: nx.Graph) -> List[str]:
+    """Nodes of the largest connected component, sorted. If several have that size, the one with
+    the largest sum of weights is taken (then the first by name), so that the choice does not
+    depend on the order of the nodes. Empty list for a graph without edges."""
+    if G.number_of_edges() == 0:
+        return []
+    comps = [sorted(c) for c in nx.connected_components(G)]
+    size = max(map(len, comps))
+    # rounded: the order of summation must not decide between equal components
+    return min((c for c in comps if len(c) == size),
+               key=lambda c: (-round(G.subgraph(c).size(weight="weight"), 10), c))
+
+
+def eigenvector_centrality(G: nx.Graph) -> Dict[str, float]:
+    """v2.4.1: weighted eigenvector centrality within the largest connected component (unit length).
+    NaN for every other node - bad channels, unconnected channels, smaller components - and for
+    all nodes of a graph without edges, where the measure is undefined."""
+    out = {n: np.nan for n in G.nodes()}
+    nodes = largest_component(G)
+    if nodes:
+        _, vec = np.linalg.eigh(nx.to_numpy_array(G, nodelist=nodes, weight="weight"))
+        out.update(zip(nodes, np.abs(vec[:, -1]).tolist()))
+    return out
+
+
 def compute_node_metrics(G: nx.Graph, node_participant: Optional[Dict[str, str]] = None) -> pd.DataFrame:
     """Comprehensive node-level metrics. `node_participant` optionally maps node -> participant label."""
     if G.number_of_nodes() == 0:
@@ -64,7 +89,7 @@ def compute_node_metrics(G: nx.Graph, node_participant: Optional[Dict[str, str]]
     except Exception:
         closeness = {n: np.nan for n in G.nodes()}
     try:
-        eigenvector = nx.eigenvector_centrality(G, weight="weight", max_iter=1000)
+        eigenvector = eigenvector_centrality(G)
     except Exception:
         eigenvector = {n: np.nan for n in G.nodes()}
     try:

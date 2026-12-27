@@ -1,6 +1,6 @@
 # Hyperscanning Toolkit
 
-**Version 2.4.0** — version 2.0 added a choice of connectivity measure:
+**Version 2.4.1** — version 2.0 added a choice of connectivity measure:
 Pearson (as in 1.0.0, optionally with an autocorrelation correction), wavelet transform
 coherence (WTC) or circular correlation (CCorr). Version 2.1 adds safeguards for measures
 without a p-value: per-edge thresholds from pseudo-dyads or surrogates, CCorr windows locked to
@@ -141,7 +141,8 @@ real and unrelated pairs. The second decides which single edges of the real grap
 - Fixing the density removes real differences between dyads in how much coupling there is, so an
   effect on overall coupling can disappear under it.
 - Pseudo-dyads that share a person are not independent; do not count them as extra participants.
-  `examples/3hyper_mother_infant/aq_threshold_analysis.py` shows a re-pairing test.
+  Re-pairing can test whether the mean level of real pairs exceeds chance. It is **not** a valid test
+  of a between-dyad predictor (see `V2_CHANGES.md`, 2.4.1).
 
 ### Separate rules for inter- and intra-brain graphs
 
@@ -160,7 +161,7 @@ an intra-brain edge cannot, because both channels belong to one person.
 | Measure | Intra-brain | Inter-brain |
 |---|---|---|
 | Density, node strength, degree, global efficiency, path length, betweenness, closeness | yes | yes |
-| Eigenvector centrality | yes | yes; dominated by the largest connected part when the graph is split |
+| Eigenvector centrality | yes, within the largest connected part; NaN elsewhere | not advised: most channels are usually outside the largest part |
 | Clustering, transitivity, local efficiency | yes | **0 by construction** (no triangles). Use `bipartite_clustering_coefficient`, `bipartite_clustering` |
 | Small-world index | `small_world_index` | undefined. `bipartite_small_world_index` is a bipartite analogue, a different quantity |
 | Modularity | `modularity` | `bipartite_modularity` (Barber 2007) |
@@ -169,8 +170,16 @@ an intra-brain edge cannot, because both channels belong to one person.
   `closeness_centrality_weighted` and `local_efficiency_weighted` use 1 / weight as the distance.
   The older `betweenness_centrality` and `closeness_centrality` use the weight itself, so a
   stronger edge counts as **longer**; they are unchanged for comparability. Prefer the new columns.
-- Path length and small-worldness describe the largest connected component; check
-  `largest_component_share`. A blank small-world index means it could not be computed.
+- `density`, `average_node_strength`, `average_degree`, `average_clustering_coefficient` and
+  `global_efficiency` divide by all channels, bad ones included. Use `density_valid_pairs`,
+  `average_node_strength_usable`, `average_degree_usable`, `average_clustering_usable`
+  (unweighted) or `average_clustering_weighted_usable`, and `global_efficiency_usable`.
+- The Pearson p-value is two-sided and only positive edges are kept, so p < .05 is a one-sided
+  test at .025: about 2.5% of truly absent intra-brain edges are kept, against about 5% for an
+  inter-brain edge above the 95th null percentile.
+- Path length, small-worldness and eigenvector centrality describe the largest connected
+  component; report `largest_component_share` with them. `n_largest_components` above 1 means a
+  tie, settled by the largest sum of weights. A blank small-world index means it could not be computed.
 - The small-world index compares each graph with `small_world_n_random` random graphs that have the
   same node degrees. It is noisy for sparse graphs of few channels.
 

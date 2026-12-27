@@ -17,8 +17,7 @@ This file is part of the Hyperscanning Toolkit.
 ---
 
 Study script (nothing here is imported by the toolkit): is the association between maternal AQ
-and inter-brain node strength stronger in real mother-infant pairs than in randomly paired
-ones, and does it depend on how edges are selected?
+and inter-brain node strength specific to real mother-infant pairs, and does it depend on how edges are selected?
 
 1. Runs the toolkit once per edge specification: "recommended" (inter-brain edges above the 95th
    percentile of the same channel pair in all unrelated pairs of the same task), the original threshold (r > .01, p < .05), the
@@ -27,9 +26,17 @@ ones, and does it depend on how edges are selected?
    uses the mean Fisher z of all tested edges, with no selection. Unusable channels are left out.
 2. Fits  strength ~ AQ x Condition + InfantAge + InfantSex + (1 | mother)  by REML, for each
    node (or ROI) of the mother and of the infant, and for the density of the network, and reads off the AQ slope in each condition.
-3. Re-pairs every mother with an unrelated infant (one-to-one, the same infant in all
-   conditions; infant age and sex follow the infant) and refits, --n-perm times. The empirical
-   p-value is the position of the real slope among the re-paired slopes.
+3. Fits the same model to the strength of each real pair minus what is expected from its two
+   members with unrelated partners (an additive model, mean + mother + infant, fitted to all
+   unrelated pairs of the condition). This removes AQ effects that a mother's signal would show
+   with any partner: columns slope_vs_unrelated, p_vs_unrelated. Rely on all_edges_z here: with
+   a threshold, strength is not additive and some of such an effect can remain.
+4. Compares the mean level of real pairs with one-to-one random re-pairings, --n-perm times.
+
+Changed in 2.4.1: the AQ slope is no longer compared with the slopes of re-paired dyads (old column
+p_real_vs_random of aq_slopes.csv and aq_condition_interaction.csv). That test was invalid: when
+real pairs are coupled, their strengths also vary more than those of random pairs, so real slopes
+vary more too, and it was significant in 14-37% of simulated studies without any AQ effect.
 
 participants.csv needs the columns dyad, AQ, infant_age, infant_sex (sex coded 0/1). Add a column
 family if some families came more than once: their members are then never paired as strangers. --roi-map
@@ -37,7 +44,7 @@ is optional: a CSV with the columns channel, roi; nodes are then averaged within
 
     python aq_threshold_analysis.py --config config.yaml --participants participants.csv --output <new folder>
 
-Outputs: aq_slopes.csv (slopes, 95% CI, random-dyad null, p and BH-corrected p),
+Outputs: aq_slopes.csv (slopes, 95% CI, p and BH-corrected p, for both models),
 aq_condition_interaction.csv, real_vs_random_level.csv, edges_kept.csv,
 intra_node_strength.csv (for the intra-brain models), and one toolkit output folder per run.
 
@@ -117,6 +124,21 @@ def aq_slopes(Y, partner, aq, age, sex):
     b, V, _ = fit_random_intercept(y, X, m)
     s = slice(n_c, 2 * n_c)
     return b[s], V[s, s], float(y.mean()), float(y.std(ddof=1))
+
+
+def minus_unrelated(Y):
+    """Y[condition, mother, infant] -> the real pairs (diagonal) minus the value expected from the
+    unrelated pairs: per condition, the additive model  mean + mother + infant  is fitted by least
+    squares to the unrelated pairs and predicted for the real ones. NaN where a member has none."""
+    out, n = np.full_like(Y, np.nan), Y.shape[1]
+    for c, y in enumerate(Y):
+        m, k = np.nonzero(np.isfinite(y) & ~np.eye(n, dtype=bool))
+        X = np.zeros((len(m), 2 * n))
+        X[np.arange(len(m)), m] = X[np.arange(len(m)), n + k] = 1
+        b = np.linalg.pinv(X.T @ X) @ (X.T @ y[m, k])
+        for i in set(m) & set(k):
+            out[c, i, i] = y[i, i] - b[i] - b[n + i]
+    return out
 
 
 def interaction_wald(b, V):
@@ -258,26 +280,23 @@ def run_spec(args):
         Y = np.full((len(conds), len(dyads), len(dyads)), np.nan)
         Y[v[cond].map(conds.index), v.mum.map(ix), v.child.map(ix)] = v[col]
         b, V, mean, sd = aq_slopes(Y, real, aq, age, sex)
-        nul = [aq_slopes(Y, p, aq, age, sex) for p in pairings]
-        nb = np.array([x[0] for x in nul])
-        nm = np.array([x[2] for x in nul])
+        b2, V2, _, _ = aq_slopes(minus_unrelated(Y), real, aq, age, sex)
+        nm = np.array([aq_slopes(Y, p, aq, age, sex)[2] for p in pairings])
         key = {"specification": spec, "side": side, unit: u}
         for i, c in enumerate(conds):
-            se = np.sqrt(V[i, i])
+            se, se2 = np.sqrt(V[i, i]), np.sqrt(V2[i, i])
             yc = Y[i][real, real]
             slopes.append({**key, cond: c, "n_dyads": int(np.isfinite(yc).sum()), "mean": np.nanmean(yc),
                            "sd": np.nanstd(yc, ddof=1), "pct_zero": 100 * np.mean(yc[np.isfinite(yc)] == 0),
                            "slope": b[i], "ci_low": b[i] - 1.96 * se, "ci_high": b[i] + 1.96 * se,
                            "p_wald": 2 * norm.sf(abs(b[i] / se)),
                            "slope_standardized": b[i] * np.nanstd(aq, ddof=1) / sd if sd > 0 else np.nan,
-                           "random_mean_slope": np.nanmean(nb[:, i]),
-                           "random_2.5%": np.nanpercentile(nb[:, i], 2.5),
-                           "random_97.5%": np.nanpercentile(nb[:, i], 97.5),
-                           "p_real_vs_random": two_sided_p(b[i], nb[:, i])})
-        w, nw = interaction_wald(b, V), np.array([interaction_wald(x[0], x[1]) for x in nul])
-        nw = nw[np.isfinite(nw)]
+                           "slope_vs_unrelated": b2[i], "ci_low_vs_unrelated": b2[i] - 1.96 * se2,
+                           "ci_high_vs_unrelated": b2[i] + 1.96 * se2,
+                           "p_vs_unrelated": 2 * norm.sf(abs(b2[i] / se2))})
+        w, w2 = interaction_wald(b, V), interaction_wald(b2, V2)
         inter.append({**key, "wald_chi2": w, "df": len(conds) - 1, "p_wald": chi2.sf(w, len(conds) - 1),
-                      "p_real_vs_random": (1 + np.sum(nw >= w)) / (len(nw) + 1)})
+                      "wald_chi2_vs_unrelated": w2, "p_vs_unrelated": chi2.sf(w2, len(conds) - 1)})
         level.append({**key, "mean_real": mean, "mean_random": nm.mean(),
                       "random_2.5%": np.percentile(nm, 2.5), "random_97.5%": np.percentile(nm, 97.5),
                       "p_real_vs_random": two_sided_p(mean, nm)})
@@ -309,7 +328,7 @@ def main(argv=None):
     # BH within each specification and side: all nodes (x conditions for the slopes)
     for n in names[:3]:
         t = tables[n]
-        for p in [c for c in ("p_wald", "p_real_vs_random") if c in t]:
+        for p in [c for c in ("p_wald", "p_vs_unrelated", "p_real_vs_random") if c in t]:
             t[p + "_fdr"] = t.groupby(["specification", "side"])[p].transform(lambda q: bh(q.to_numpy()))
     for n, t in tables.items():
         t.to_csv(out / f"{n}.csv", index=False)

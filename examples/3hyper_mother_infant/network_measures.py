@@ -82,6 +82,8 @@ def run(args):
                 rel = f.relative_to(base / net).parts
                 t = pd.read_csv(f)
                 who = t.pop("participant").eq(f"S{mother}").map(side)
+                if kind == "nodes":  # a channel that could not be used has no value, not the value 0
+                    t.loc[t["n_valid_pairs"] == 0, t.columns.difference(["node", "n_valid_pairs", "n_all_edges"])] = float("nan")
                 for k, v in list(zip(levels, rel))[::-1]:
                     t.insert(0, k, v)
                 if net == "inter":

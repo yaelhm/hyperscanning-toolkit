@@ -3,6 +3,7 @@
 # Inter-brain edge: positive, and above the 95th percentile of the same channel pair over all
 #   unrelated mother-infant pairs in the same task. No p-value.
 # Intra-brain edge: positive, and p < .05 with degrees of freedom corrected for autocorrelation.
+#   The p-value is two-sided, so with positive edges only this is one-sided .025.
 # No FDR over channel pairs in either; no combined ("hyper-brain") network.
 #
 # Use with network_measures.py and aq_threshold_analysis.py, or directly:

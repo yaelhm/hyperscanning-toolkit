@@ -9,6 +9,32 @@ It lives on its own branch, `v2`, built from `master` (1.0.0); `master` is uncha
 validation of 2.0.0 on the Chen et al. (2025) data is on the `validation/chen2025` branch
 (`examples/chen2025/run_toolkit_v2.py` and `analysis/v2_*.py`); results are summarised below.
 
+## 2.4.1: corrections after review
+
+| File | Change |
+|---|---|
+| `hyperscanning_toolkit/graphs.py` | **`eigenvector_centrality` corrected**: computed within the largest connected component, NaN elsewhere. Before, every node of a graph without edges got 1/sqrt(N), bad channels and smaller components got about 0, and some graphs were blank because the iteration did not converge |
+| `hyperscanning_toolkit/graphs.py`, `measures.py` | equally large components: the one with the largest sum of weights is used, so results no longer depend on node order; `n_largest_components` |
+| `hyperscanning_toolkit/measures.py` | `average_clustering_weighted_usable`, `average_node_strength_usable`, `average_degree_usable`: bad channels left out |
+| `hyperscanning_toolkit/methods.py` | n_eff is n when the inflation factor 1 + 2s is 0 or negative (it was an error, or 3) |
+| `examples/3hyper_mother_infant/network_measures.py` | unusable channels are blank in the `_nodes.csv` tables |
+| `examples/3hyper_mother_infant/aq_threshold_analysis.py` | **invalid test removed** (below) |
+| `tests/test_review_fixes.py` | **new**: 11 tests |
+
+In a default run (simulated data) only the column `eigenvector_centrality` differs from 2.4.0.
+
+**AQ slopes against re-paired dyads (`p_real_vs_random`, 2.3.0 and 2.4.0): do not use.** The test
+assumed that, without an AQ effect, real pairs behave like random ones. When real pairs are coupled,
+their strengths also vary more, so real slopes vary more than re-paired ones. In simulations with
+coupling but no AQ effect it was significant in 14-37% of tests. The 2.3.0 checks below did not
+include coupling of real pairs that was unrelated to AQ. `p_real_vs_random` remains in
+`real_vs_random_level.csv`, where it tests the mean level.
+
+The replacement subtracts what each member shows with unrelated partners and fits the ordinary model.
+Significant at .05, per condition, in 1,000 simulated studies each: no coupling 5.6-6.4%; coupling
+unrelated to AQ 5.3-5.6%; AQ effect of the mother with every partner 5.3-5.6%; AQ effect on real pairs
+only 83% in the affected condition. For thresholded strength see the limit in the example README.
+
 ## 2.4.0: separate edge rules per network, small-worldness, ROIs
 
 | File | Change |

@@ -23,6 +23,9 @@ All measures here use only usable channels: channels with at least one finite co
 columns betweenness_centrality and closeness_centrality of earlier versions pass the weight
 itself as the distance, so there a stronger edge counts as longer. They are kept unchanged.)
 
+If several components are equally large, the one with the largest sum of weights is used, and
+`n_largest_components` says how many there were (v2.4.1).
+
 Small-world index (Humphries & Gurney 2008): (C / C_random) / (L / L_random), unweighted, on the
 largest connected component. The random graphs keep every node's degree (edge swaps) and are
 connected. It is NaN when it cannot be computed: a component of fewer than 4 nodes, no
@@ -43,6 +46,8 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 from scipy.sparse.csgraph import shortest_path
+
+from .graphs import largest_component
 
 MIN_RANDOM_SHARE = 0.5  # share of random graphs that must be usable for a small-world index
 
@@ -210,7 +215,12 @@ def extended_measures(G: nx.Graph, edge_table: pd.DataFrame, rng: np.random.Gene
     g["global_efficiency_usable"] = _efficiency(Db) if nodes else np.nan
     g["global_efficiency_weighted"] = _efficiency(Dw) if nodes else np.nan
 
-    comp = sorted(max(nx.connected_components(H), key=len)) if nodes else []
+    comp = largest_component(H) or nodes[:1]
+    sizes = [len(c) for c in nx.connected_components(H)]
+    g["n_largest_components"] = sizes.count(max(sizes)) if sizes else 0
+    # means over usable channels only; average_node_strength and average_degree count bad channels as 0
+    g["average_node_strength_usable"] = float(W.sum(1).mean()) if nodes else np.nan
+    g["average_degree_usable"] = float((W > 0).sum(1).mean()) if nodes else np.nan
     ix = [nodes.index(x) for x in comp]
     C = W[np.ix_(ix, ix)]
     g["largest_component_share"] = len(comp) / len(nodes) if nodes else np.nan
@@ -235,6 +245,7 @@ def extended_measures(G: nx.Graph, edge_table: pd.DataFrame, rng: np.random.Gene
         g["average_local_efficiency"] = float(table["local_efficiency"].mean())
         g["average_local_efficiency_weighted"] = float(table["local_efficiency_weighted"].mean())
         g["average_clustering_usable"] = clustering_coefficient(W) if nodes else np.nan
+        g["average_clustering_weighted_usable"] = nx.average_clustering(H, weight="weight") if nodes else np.nan
         g.update(small_world(C, rng, n_random))
     return g, table.reset_index()
 
